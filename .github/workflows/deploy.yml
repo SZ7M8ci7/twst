@@ -66,10 +66,7 @@ jobs:
         if [ "$UPDATE_EVENT" != "schedule" ]; then
           update_args+=(--reuse-if-available)
         fi
-        if ! python scripts/recognition/update.py "${update_args[@]}"; then
-          python -c "import sys; sys.path.insert(0, 'scripts/recognition'); import update; from pathlib import Path; m, _ = update.previous_release(Path('public/recognition')); assert m, 'No verified Japanese Wiki release'; update.atomic(Path('src/assets/chara.json'), (Path('public/recognition') / m.get('catalog',{}).get('path','catalog.json')).read_bytes())"
-          echo '::warning::Wiki refresh failed. Publishing the last verified dictionary with its original timestamp.'
-        fi
+        python scripts/recognition/update.py --prepare-deployment "${update_args[@]}"
 
     - name: Retain update report
       if: always()
@@ -82,6 +79,9 @@ jobs:
         if-no-files-found: ignore
         retention-days: 14
       
+    - name: Recognition fallback regression tests
+      run: python -m unittest discover -s scripts/tests -p 'test_recognition_deployment.py' -v
+
     - name: Icon verifier regression tests
       run: python -m unittest discover -s scripts/tests -p 'test_card_icons.py' -v
 
