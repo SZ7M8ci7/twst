@@ -1,5 +1,5 @@
 """Build descriptors from Japanese Wiki artwork and existing catalog icons."""
-import argparse, hashlib, io, json, struct
+import argparse, hashlib, io, json, shutil, struct, tempfile, traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +10,7 @@ from wikiru import ORIGIN, WikiClient, inventory, page_name, parse_page
 ROOT=Path(__file__).resolve().parents[2]
 EXTRACTOR='orb-art-catalog-diverse-v5'
 SHARDS=64
+APP_CATALOG=ROOT/'src/assets/chara.json'
 
 def digest(raw):return hashlib.sha256(raw).hexdigest()
 def encoded(obj):return json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode('utf-8')
@@ -126,14 +127,14 @@ def publish(output,cards,templates,catalog_pending):
   if 'objects/'+path.name not in keep:path.unlink()
  return m
 
-def reuse_release(output):
+def reuse_release(output,catalog_path=APP_CATALOG):
  # Keep repository edits and stable generated IDs when deploying without a crawl.
  output=Path(output);manifest,_=previous_release(output)
  if not manifest:return False
  previous=json.loads((output/manifest['catalog']['path']).read_text(encoding='utf-8'))
- path=ROOT/'src/assets/chara.json';current=json.loads(path.read_text(encoding='utf-8'))
+ current=json.loads(catalog_path.read_text(encoding='utf-8'))
  cards,_=merge_catalog(current,[],previous)
- if cards!=current:atomic(path,json.dumps(cards,ensure_ascii=False,indent=2).encode('utf-8')+b'\n')
+ if cards!=current:atomic(catalog_path,json.dumps(cards,ensure_ascii=False,indent=2).encode('utf-8')+b'\n')
  return True
 
 def pages_to_collect(pages,cards,templates,catalog_pending=()):
@@ -141,10 +142,10 @@ def pages_to_collect(pages,cards,templates,catalog_pending=()):
  return {page:url for page,url in pages.items() if page not in bypage or page in catalog_pending or
          any(bypage[page]['name']+':'+variant not in templates for variant in ('normal','groovy'))}
 
-def build(output,cache,max_age=86400):
+def build(output,cache,max_age=86400,catalog_path=APP_CATALOG):
  output=Path(output);cache=Path(cache);cache.mkdir(parents=True,exist_ok=True);client=WikiClient(cache/'http')
  pages=inventory(client.fetch(ORIGIN+'?cmd=list',max_age=max_age).decode('utf-8'))
- cards=json.loads((ROOT/'src/assets/chara.json').read_text(encoding='utf-8'))
+ cards=json.loads(catalog_path.read_text(encoding='utf-8'))
  if len(pages)<max(1,int(len(cards)*.95)):raise ValueError('Incomplete Wiki inventory; preserving last release')
  old,previous=previous_release(output)
  previous_catalog=json.loads((output/old.get('catalog',{}).get('path','catalog.json')).read_text(encoding='utf-8')) if old else []
@@ -204,17 +205,79 @@ def build(output,cache,max_age=86400):
    identity=card['name']+':catalog';templates[identity]=(dict(id=identity,cardKey=card['name'],variant='catalog',kind='icon',sourceUrl='app-icons/'+card['name']+'.webp',sourceHash=sha,**meta),data)
   except Exception as error:issues.append(dict(cardKey=card['name'],icon=str(error)))
  m=publish(output,cards,templates,pending)
- original=json.loads((ROOT/'src/assets/chara.json').read_text(encoding='utf-8'))
- if cards!=original:atomic(ROOT/'src/assets/chara.json',json.dumps(cards,ensure_ascii=False,indent=2).encode('utf-8')+b'\n')
+ original=json.loads(catalog_path.read_text(encoding='utf-8'))
+ if cards!=original:atomic(catalog_path,json.dumps(cards,ensure_ascii=False,indent=2).encode('utf-8')+b'\n')
  atomic(cache/'last-report.json',encoded(dict(manifest=m,inventoryCards=len(pages),targetPages=list(targets),skippedCompletePages=len(pages)-len(targets),pageErrors=[r for r in records if 'error' in r],issues=issues,catalogPending=pending)))
  print('Published',m['datasetVersion'],m['readyCount'],'/',len(cards),'cards;',len(templates),'artworks;',m['features']['bytes'],'feature bytes',flush=True)
  return m
 
+def prepare_deployment(output, cache, max_age, reuse, catalog_path=APP_CATALOG):
+ """Refresh in staging so a failed crawl cannot alter the last verified release."""
+ output=Path(output)
+ output.parent.mkdir(parents=True,exist_ok=True)
+ with tempfile.TemporaryDirectory(prefix='.recognition-',dir=output.parent) as temp:
+  stage=Path(temp)
+  staged_release=stage/'release'
+  staged_catalog=stage/'chara.json'
+  if output.exists():shutil.copytree(output,staged_release)
+  shutil.copyfile(catalog_path,staged_catalog)
+  try:
+   if not (reuse and reuse_release(staged_release,staged_catalog)):
+    build(staged_release,cache,max_age,staged_catalog)
+   manifest,_=previous_release(staged_release)
+   if not manifest:raise ValueError('Recognition refresh did not produce a verified release')
+  except Exception as error:
+   traceback.print_exc()
+   manifest,_=previous_release(output)
+   if not manifest:raise
+   # Keep the checked-out app cards byte-for-byte unless the prior dictionary
+   # supplies a verified, recognition-only card not in the current catalog.
+   current=json.loads(catalog_path.read_text(encoding='utf-8'))
+   previous=json.loads((output/manifest['catalog']['path']).read_text(encoding='utf-8'))
+   cards=fallback_catalog(current,previous)
+   if cards!=current:atomic(catalog_path,encoded(cards)+b'\n')
+   print(f'::warning::Wiki refresh failed ({type(error).__name__}). Reusing the last verified dictionary without rolling back the app catalog.',flush=True)
+   return
+  if output.exists():output.rename(stage/'original')
+  try:
+   staged_release.rename(output)
+  except OSError:
+   if (stage/'original').exists():(stage/'original').rename(output)
+   raise
+  if staged_catalog.read_bytes()!=catalog_path.read_bytes():
+   atomic(catalog_path,staged_catalog.read_bytes())
+
+
+def fallback_catalog(current, previous):
+ cards=list(current)
+ pages=set()
+ names=set()
+ ids=set()
+ def register(card):
+  page=page_name(card['wikiURL'])
+  name=card['name']
+  card_id=int(card['id'])
+  if page in pages or name in names or card_id in ids:
+   raise ValueError(f'Conflicting published card identity: {name} (ID {card_id})')
+  pages.add(page)
+  names.add(name)
+  ids.add(card_id)
+ for card in current:register(card)
+ for card in previous:
+  if not card.get('wikiGenerated') or page_name(card['wikiURL']) in pages:continue
+  register(card)
+  cards.append(card)
+ return cards
+
+
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=ROOT/'public/recognition');p.add_argument('--cache',type=Path,default=ROOT/'.cache/recognition-jp');p.add_argument('--max-age',type=int,default=86400)
  p.add_argument('--reuse-if-available',action='store_true',help='Reuse a valid published dictionary; build it normally when unavailable')
+ p.add_argument('--prepare-deployment',action='store_true',help='Stage refresh and preserve the app catalog on fallback')
  a=p.parse_args()
- if a.reuse_if_available and reuse_release(a.output):
+ if a.prepare_deployment:
+  prepare_deployment(a.output,a.cache,a.max_age,a.reuse_if_available)
+ elif a.reuse_if_available and reuse_release(a.output):
   print('Reusing the published dictionary without contacting source Wikis.',flush=True)
  else:
   if a.reuse_if_available:print('No reusable dictionary found. Starting the initial dictionary build.',flush=True)
