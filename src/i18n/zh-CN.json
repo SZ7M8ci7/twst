@@ -365,6 +365,7 @@
     "fellow": "Fellow",
     "train": "Trein",
     "vargas": "Vargas",
+    "swing": "Swing",
     "other": "其他",
     "balance": "平衡",
     "defence": "防御",
@@ -518,6 +519,7 @@
     "fellow": "Fellow",
     "train": "Trein",
     "vargas": "Vargas",
+    "swing": "Swing",
     "healCards": "回复手牌数"
   },
   "resultBody": {

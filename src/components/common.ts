@@ -372,7 +372,8 @@ export function getAvailableCharacterProps(t: (key: string) => string) {
   t('comments.crewel'),
   t('comments.fellow'),
   t('comments.train'),
-  t('comments.vargas')];
+  t('comments.vargas'),
+  t('comments.swing')];
 }
 export const availableSortkeys = [
   'hp',
@@ -424,7 +425,8 @@ export const enName2jpName: { [key: string]: string } = {
   "Crowley": "クロウリー",
   "Crewel": "クルーウェル",
   "Fellow": "フェロー",
-  "Train": "トレイン"
+  "Train": "トレイン",
+  "Swing": "スウィング"
 };
 
 const buddyRateMap: { [key: string]: { hp: number; atk: number; heal: number; conHeal: number } } = {

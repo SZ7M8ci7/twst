@@ -365,6 +365,7 @@
     "fellow": "Fellow",
     "train": "Train",
     "vargas": "Vargas",
+    "swing": "Swing",
     "other": "Other",
     "balance": "Balanced",
     "defence": "Defence",
@@ -518,6 +519,7 @@
     "fellow": "Fellow",
     "train": "Train",
     "vargas": "Vargas",
+    "swing": "Swing",
     "healCards": "Heal Num"
   },
   "resultBody": {

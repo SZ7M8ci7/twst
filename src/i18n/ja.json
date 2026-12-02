@@ -365,6 +365,7 @@
     "fellow": "フェロー",
     "train": "トレイン",
     "vargas": "バルガス",
+    "swing": "スウィング",
     "other": "その他",
     "balance": "バランス",
     "defence": "ディフェンス",
@@ -518,6 +519,7 @@
     "fellow": "フェロー",
     "train": "トレイン",
     "vargas": "バルガス",
+    "swing": "スウィング",
     "healCards": "回復手札数"
   },
   "resultBody": {
