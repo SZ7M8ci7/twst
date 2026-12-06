@@ -90,6 +90,62 @@
     "training": "Training",
     "other": "Other"
   },
+  "faq": {
+    "general": "Browser",
+    "rooms": "Furniture and invitation rooms",
+    "missingCard": {
+      "q": "What if a card is missing or its spell element or stats look wrong?",
+      "a": "Clear the list filters and search by outfit name. If the card is new, allow time for it to sync. If a previously listed card is missing or its element or stats differ from the game, report the tool, character and outfit names along with the affected field."
+    },
+    "noDecks": {
+      "q": "Why did my deck search return no teams?",
+      "a": "Check that you have at least five eligible cards of your own, or four plus a support candidate if support is enabled. Then check that any required card is in the search pool. Try lowering minimum HP or damage and search again."
+    },
+    "perfume": {
+      "q": "Can I compare scores before spending SSR perfume?",
+      "a": "In team search, open “Change search conditions” and run the exam with “Extra limit breaks” set to zero. Run the same exam again with the number of extra breaks you want to try. The search allocates them to your own SSR cards so you can compare the teams and scores."
+    },
+    "friend": {
+      "q": "Can I search exam teams with a particular friend’s support card?",
+      "a": "Select an exam that allows support and enable the card you want to borrow under “Support candidates” in team search. You can leave the borrowed card out of your own collection."
+    },
+    "bestRun": {
+      "q": "Why is my in-game score different, and how was the best score reached?",
+      "a": "Open the best scoring run in the team search results to see the spells and action order for each turn. It shows one simulated battle. Different draws and enemy actions can change your score with the same team."
+    },
+    "enemyDamage": {
+      "q": "Why does an enemy show zero neutral damage in a regular Basic or Attack exam?",
+      "a": "To reduce the amount of data collection needed for regular Basic and Attack exams, the simulator does not calculate damage taken. It therefore shows zero for the enemy’s neutral damage."
+    },
+    "title": "FAQ and contact",
+    "before": "Before you get in touch",
+    "readFirst": "Before sending a message, please read the frequently asked questions at the top of this page.",
+    "scope": "Use Wavebox to report bugs, request improvements or share feedback about the tools.",
+    "noAdvice": "I do not answer individual questions about team building or whether to pull for a card.",
+    "ai": "The tools’ source code is public, so AI assistants can check how they work. For basic questions, try Gemini or Grok first. If the issue persists or you encounter an unexplained error, please get in touch via Wavebox, a reply on X or a direct message.",
+    "geminiExample": "Ask Gemini how to use the exam simulator (enlarge image)",
+    "grokExample": "Share the tool’s URL with Grok and ask a question (enlarge image)",
+    "questions": "Frequently asked questions",
+    "loading": {
+      "q": "Why won’t the page open, or why does the search fail?",
+      "a": "The tools may not work as expected in the browser built into X or other apps. Copy the tool’s URL and reopen it in a browser such as Chrome or Safari. If a search stops on your phone, try the same settings on a computer if you can. If it still fails, include the device and error message in your report."
+    },
+    "save": {
+      "q": "Where is the collection I saved last time?",
+      "a": "In Card Settings, enter a set name and save it. Next time, open a regular tab in the same browser on the same device and select the saved set at the top. Private browsing or clearing site data on exit can erase your collection."
+    },
+    "transfer": {
+      "q": "How do I move my collection to a new phone or browser?",
+      "a": "In the original browser, open Card Settings and use Manage JSON to save the settings to a file. Transfer the file to the new device and import it using Manage JSON in the browser you want to use."
+    },
+    "data": {
+      "q": "Can I try new furniture in the invitation room before it appears in the list?",
+      "a": "Furniture and other data sync automatically from an external source. We cannot handle individual requests to add items that have not yet synced. Please check back later. If you know the furniture’s point values, use manual entry (手入力) in the invitation room tool to include it in your calculation. If a listed value differs from the game, report the furniture name and the affected value."
+    },
+    "contact": "Report a bug or share feedback",
+    "report": "For bug reports, include the tool name, device, browser, steps you took, what you expected and what happened. If you saw an error message, include its wording.",
+    "open": "Open Wavebox"
+  },
   "top": {
     "twistedTool": "A web site to put tools related to Twisted Wonderland",
     "createdBy": "（Creater X:akita）",

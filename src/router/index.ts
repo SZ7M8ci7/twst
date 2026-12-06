@@ -13,6 +13,11 @@ const routes = [
     component: () => import('@/views/top.vue'),
   },
   {
+    path: '/twst/faq',
+    name: 'faq',
+    component: () => import('@/views/faq.vue'),
+  },
+  {
     path: '/twst/drop',
     name: 'drop',
     component: () => import('@/views/drop.vue'),
