@@ -7,7 +7,12 @@ assert(['compare','all','check'].includes(stage));
 assert(/^[a-z0-9-]{5,70}$/.test(x.namespace));
 assert([4,8,16].includes(x.partitions));
 assert([1,2,3,4].includes(x.seeds));
-assert([1,2].includes(x.rounds));
+if(process.env.V9_FOCUSED==='yes'){
+  assert(stage==='compare'&&x.focus===true&&x.rounds===4&&x.partitions===16);
+  assert(!x.classic&&!x.ablation&&x.seeds===2);
+}else{
+  assert(!x.focus&&[1,2].includes(x.rounds));
+}
 assert(typeof x.classic==='boolean'&&typeof x.ablation==='boolean');
 for(const n of [x.blocks,x.rareBlocks])assert(Number.isInteger(n)&&n>=2&&n<=300);
 assert(Number.isInteger(t.offset)&&t.offset>=2001&&t.offset<10000000);

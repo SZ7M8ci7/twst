@@ -3,7 +3,7 @@ import {diagnostics} from './diagnostics.mjs';
 import {writeFileSync,appendFileSync} from 'node:fs';
 import {digest} from './model.mjs';
 import {spec,model,precheck,rowsFor,marks,replicates,partitions,design,selected,arms,nonce,verifyInput,fingerprints} from './experiment.mjs';
-import {account,sparse} from './panel.mjs';
+import {account,sparse,panel} from './panel.mjs';
 import {runner,root,read,write,mean} from './io.mjs';
 import {rnd,summary,compare,byAccount,splitBy,pairedChecks,score,group} from './paired.mjs';
 
@@ -100,9 +100,25 @@ const meta={hands:entries.length,pairs:rows.length,lanes:6,seconds:10,marks,
   searches:rows.reduce((n,r)=>n+r.order.length,0),audits:rows.reduce((n,r)=>n+Object.values(r.audits).reduce((s,a)=>s+a.games,0),0),
   calls:rows.reduce((n,r)=>n+Object.values(r.scores).reduce((s,z)=>s+z.calls,0),0),
   runs:[...new Set(hosts.map(h=>h.host.run))],runnerCPUs:[...new Set(hosts.map(h=>h.host.cpus))]};
+if(spec.focus){
+  // No repeated owners across the exploratory and confirmation studies.
+  const used=new Set();
+  for(const [namespace,rounds] of [['v9-extra-20261216-blind-a',1],['v9-extra-20261216-fixed-b',1],['v9-extra-20261216-fixed-c',3]]){
+    for(const e of panel({namespace,rounds}))used.add(account(spec,e).meta.roster);
+  }
+  assert.equal(used.size,960);
+  assert(unique.every(x=>!used.has(x.roster)));
+  assert.equal(unique.filter(sparse).length,128);
+  assert.equal(unique.filter(x=>x.exam.endsWith('統一木DF')).length,64);
+  meta.disjointFrom=used.size;
+}
 const extra=precheck?{}:{selectedVsFull:compare(rows,'both','full'),thirty:compare(rows,'both','base',30),
   fullThirty:compare(rows,'full','base',30)};
 if(!precheck)extra.diagnostics=diagnostics(rows);
+if(spec.focus)extra.focus=map(['both','full','fixed','fixedAll'],name=>({
+  attack:compare(rows.filter(r=>sparse(r.meta)),name),
+  wood:compare(rows.filter(r=>!sparse(r.meta)),name)
+}));
 if(time.classic)extra.legacy=map(precheck?['base']:['base','both','full'],k=>compare(rows,k,'classic'));
 const report={runner:runner(),spec,meta,frozen,training:model?.summary??null,hosts,time,comparisons:compareAll,extra,fixedScope,slices};
 write('report/report.json',report);
@@ -140,6 +156,11 @@ const table=[
   '|方式|実行数|1秒|3秒|5秒|10秒|10秒の平均戦闘数|10秒で推薦なし|',
   '|---|---:|---:|---:|---:|---:|---:|---:|',
   ...names.filter(k=>k!=='classic').map(k=>{const t=time[k];return '|'+[labels[k],t.n,...t.peak,t.calls.at(-1),t.missing].join('|')+'|';}),
+  ...(spec.focus?['','## 別の手持ちでの再確認','',
+    '|試験|更新|手持ち|変化率|95%信頼区間|改善 / 同等 / 低下|','|---|---|---:|---:|---:|---:|',
+    ...Object.entries(extra.focus).flatMap(([name,parts])=>Object.entries(parts).map(([k,r])=>'|'+[
+      k==='attack'?'統一全ATK':'統一木DF',labels[name],r.n,r.relative+'%',r.ci.percent?.map(x=>rnd(x,3)+'%').join(' ～ ')??'算出不可',
+      [r.win,r.tie,r.loss].join(' / ')].join('|')+'|'))]:[]),
   ...(time.classic?['','## 従来3分との比較','','追加凸・追加レベルともに0、最初の探索乱数だけを使用。従来も6ワーカー。',
     ...Object.entries(extra.legacy).map(([name,s])=>'- '+labels[name]+' は '+s.n+'件中 '+(s.win+s.tie)+'件が同等以上。平均差 '+s.delta+' 点。')]:[]),
   '','探索中は通常の戦闘の最高点。推薦の評価には探索と独立した乱数を使用。計測対象にブラウザ描画は含めない。',''

@@ -33,7 +33,8 @@ export const verifyInput=meta=>assert(!known.has(meta.hash));
 export const marks=[1000,3000,5000,10000];
 export const partitions=precheck?4:spec.partitions;
 assert(Number.isInteger(partitions)&&partitions>=1&&partitions<=20);
-export const selected=entry=>!precheck||entry.cell===(3*entry.slot+1)%16;
+export const selected=entry=>precheck?entry.cell===(3*entry.slot+1)%16:
+  spec.focus?[4,5,10].includes(entry.slot):true;
 // Keep twelve slots and three 180 s comparisons on each of 16 runners.
 // Rotate ownership and growth independently of the measured results.
 function assignment(e){

@@ -5,10 +5,16 @@ on:
     branches: [codex/exam-v9-cloud-20261216]
     paths: ['scripts/analysis/exam-rl/cloud/run.json']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      focused:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 env:
+  V9_FOCUSED: ${{ inputs.focused && 'yes' || 'no' }}
   LAB: scripts/analysis/exam-rl/cloud
   OUT: artifacts/v9-cloud
   NODE_NO_WARNINGS: '1'

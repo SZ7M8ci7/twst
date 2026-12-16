@@ -1,0 +1,14 @@
+name: V9 unified confirmation
+run-name: V9 confirmation · ${{ github.event.head_commit.message || github.ref_name }}
+on:
+  push:
+    branches: [codex/exam-v9-cloud-20261216]
+    paths: ['scripts/analysis/exam-rl/cloud/focus.json']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  confirmation:
+    uses: ./.github/workflows/exam-v9-cloud.yml
+    with:
+      focused: true

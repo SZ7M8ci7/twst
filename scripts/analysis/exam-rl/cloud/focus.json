@@ -1,0 +1,23 @@
+{
+  "stage": "compare",
+  "id": "v9-focus-01",
+  "training": {
+    "offset": 2200,
+    "perGroup": 504,
+    "steps": 64,
+    "pairs": 4,
+    "batch": 8
+  },
+  "frozen": "ab289a3ed9e87a5fc8d9ceca100b92c39b13be811e831e9bc0ad392f14dfa3f4",
+  "comparison": {
+    "namespace": "v9-cloud-frozen-unified-test-d",
+    "rounds": 4,
+    "seeds": 2,
+    "partitions": 16,
+    "blocks": 40,
+    "rareBlocks": 120,
+    "ablation": false,
+    "classic": false,
+    "focus": true
+  }
+}

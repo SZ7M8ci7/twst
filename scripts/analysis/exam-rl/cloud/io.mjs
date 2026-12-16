@@ -5,7 +5,7 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import os from 'node:os';
 import {dirname,join} from 'node:path';
 
-export const config=JSON.parse(readFileSync(new URL('./run.json',import.meta.url)));
+export const config=JSON.parse(readFileSync(new URL(process.env.V9_FOCUSED==='yes'?'./focus.json':'./run.json',import.meta.url)));
 export const root='artifacts/v9-cloud';
 export const clip=(n,a,b)=>Math.min(b,Math.max(a,n));
 export const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
