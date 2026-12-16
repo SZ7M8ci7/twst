@@ -1,6 +1,6 @@
 {
   "stage": "check",
-  "id": "v9-cloud-04",
+  "id": "v9-cloud-05",
   "training": {
     "offset": 2200,
     "perGroup": 504,
@@ -16,5 +16,6 @@
     "blocks": 40,
     "rareBlocks": 120,
     "ablation": true
-  }
+  },
+  "rowsRun": 49691516535
 }
