@@ -1,0 +1,62 @@
+name: V9 report verification
+run-name: V9 experiment · ${{ github.event.head_commit.message || github.ref_name }}
+on:
+  push:
+    branches: [codex/exam-v9-cloud-20261216]
+    paths: ['scripts/analysis/exam-rl/cloud/review.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  LAB: scripts/analysis/exam-rl/cloud
+  OUT: artifacts/v9-cloud
+  NODE_NO_WARNINGS: '1'
+  CI: 'true'
+  TZ: UTC
+jobs:
+  review:
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /scripts/analysis/exam-rl/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - id: resolve
+        run: node "$LAB/review.mjs" plan
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: v9-report
+          path: artifacts/v9-cloud/timed
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.timed }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: v9-budget-report
+          path: artifacts/v9-cloud/initial
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.initial }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: v9-budget-report
+          path: artifacts/v9-cloud/replication
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.replication }}
+      - run: node "$LAB/review.mjs" report
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-reconciliation
+          path: artifacts/v9-cloud/review
+          compression-level: 0
+          retention-days: 60
+          if-no-files-found: error
