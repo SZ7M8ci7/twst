@@ -17,9 +17,9 @@ function pack(data){
   const {hashes,patches,full}=data;
   return {sha256:digest(data),model:{...data,hashes:digest(hashes),patches:project(patches),full:project(full)}};
 }
-function restore(archive){
+function restore(archive,training=config.training){
   const {model,sha256}=archive;
-  assert.deepEqual(model.config,config.training);assert.equal(model.summary.keys.base,baseline);
+  assert.deepEqual(model.config,training);assert.equal(model.summary.keys.base,baseline);
   const hashes=[];
   const {perGroup,offset}=model.config;
   assert(Number.isInteger(perGroup)&&perGroup>0&&perGroup<=1200&&perGroup%12===0&&offset>=2001);
@@ -46,6 +46,11 @@ if(process.argv[2]==='pack'){
   // Keep each chunk individually parseable and avoid multibyte splitting.
   for(let i=0;i<txt.length;i+=3200)console.log('V9_ARCHIVE',JSON.stringify(txt.slice(i,i+3200)));
   console.log('V9_ARCHIVE_DIGEST',digest(snapshot),txt.length);
+}else if(process.argv[2]==='diagnostic'){
+  const snapshot=JSON.parse(readFileSync(new URL('./v9-extra.json',import.meta.url)));
+  const fixed=JSON.parse(readFileSync(new URL('./fixed.json',import.meta.url)));
+  assert.equal(snapshot.sha256,fixed.frozen);
+  write('model/experiment.json',restore(snapshot,snapshot.model.config));
 }else{
   assert.equal(config.stage,'compare');
   const snapshot=JSON.parse(readFileSync(new URL('./v9-extra.json',import.meta.url)));

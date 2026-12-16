@@ -1,0 +1,92 @@
+name: V9 fixed battle budget
+run-name: V9 experiment · ${{ github.event.head_commit.message || github.ref_name }}
+on:
+  push:
+    branches: [codex/exam-v9-cloud-20261216]
+    paths: ['scripts/analysis/exam-rl/cloud/fixed.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  LAB: scripts/analysis/exam-rl/cloud
+  OUT: artifacts/v9-cloud
+  NODE_NO_WARNINGS: '1'
+  CI: 'true'
+  TZ: UTC
+jobs:
+  decks:
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - run: node "$LAB/archive.mjs" diagnostic
+      - run: node "$LAB/fixed.mjs" ${{ matrix.part }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-fixed-${{ matrix.part }}
+          path: artifacts/v9-cloud/fixed
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+  report:
+    needs: decks
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: v9-fixed-*
+          merge-multiple: true
+          path: artifacts/v9-cloud/fixed
+      - run: node "$LAB/fixed.mjs" report
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-budget-report
+          path: artifacts/v9-cloud/fixed-report
+          compression-level: 0
+          retention-days: 60
+          if-no-files-found: error
