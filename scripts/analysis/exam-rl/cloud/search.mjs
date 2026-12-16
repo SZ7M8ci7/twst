@@ -17,11 +17,12 @@ export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
   const operation=new Promise((ok,no)=>{finish=ok;fail=no;});
   const origin=performance.timeOrigin;
   const start=performance.now();
+  const finishBy=mode==='v7'?Date.now()+durationMs-(input.supports.length?1050:700):undefined;
   const elapsed=()=>performance.now()-start;
   globalThis.Worker=class{
     constructor(){
       children.push(this);
-      this.t=new Thread(new URL('./island.mjs',import.meta.url),{workerData:{patch,origin,start}});
+      this.t=new Thread(new URL('./island.mjs',import.meta.url),{workerData:{patch,origin,start,deadline:durationMs}});
       this.t.on('error',fail);
       this.t.on('message',data=>{
         if(this.closed)return;
@@ -48,7 +49,7 @@ export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
   try{
     timer=setTimeout(()=>fail(Error('Missing worker checkpoint')),durationMs+30000);
     globalThis.onmessage({data:{method:'start',input:structuredClone(input),id,searchMode:mode,
-      continuous:false,benchNonce:nonce,benchLanes:lanes,durationMs}});
+      continuous:false,benchNonce:nonce,benchLanes:lanes,durationMs,finishBy}});
     const ck=await operation;
     const ms=elapsed();
     assert.equal(ck.parallel.baseNonce,nonce);
@@ -62,6 +63,8 @@ export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
     const candidate=at(durationMs);
     if(candidate)checkCandidate(rt,input,candidate);
     return {key,nonce,ms,mode,first:timeline[0]?.ms??null,lanes:proofs.length,peaks,
+      throughput:[0,1,2,3].map(i=>proofs.reduce((s,p)=>s+p.buckets.slice(0,i+1).reduce((a,b)=>a+b,0),0)),
+      total:proofs.reduce((s,p)=>s+p.total,0),
       calls:proofs.reduce((s,p)=>s+p.calls,0),candidate,
       recommendations:[1000,3000,5000,10000].filter(t=>t<=durationMs).map(t=>[t,at(t)])};
   }finally{

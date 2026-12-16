@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import {config,read} from './io.mjs';
+import {api,baseline,digest,install} from './model.mjs';
+import {random} from '../policy.mjs';
+import {panel} from './panel.mjs';
+
+export const spec=config.comparison;
+export const precheck=config.stage==='check';
+export const model=precheck?null:read('model/experiment.json');
+const data=model?.patches??{},all=model?.full??{};
+if(model){
+  assert.equal(model.schema,1);
+  assert.equal(model.summary.keys.base,baseline);
+  assert.deepEqual(model.config,config.training);
+  if(config.frozen)assert.equal(digest(model),config.frozen);
+}
+export const patches={
+  base:{},repeat:{},both:data,full:all,
+  hand:{hand:all.hand??{}},formation:{formation:all.formation??{},groups:all.groups??{}},
+  fixed:{hand:data.hand??{}},fixedAll:{hand:all.hand??{}},
+};
+export const fingerprints=Object.fromEntries(Object.entries(patches).map(([name,p])=>[name,install(p)]));
+assert.equal(install(),baseline);
+if(model){
+  for(const name of ['both','full'])assert.equal(fingerprints[name],model.summary.keys[name]);
+  assert.equal(fingerprints.fixed,model.summary.keys.hand);
+  assert.equal(install({formation:data.formation,groups:data.groups}),model.summary.keys.formation);
+  install();
+}
+export const design=panel(spec);
+const known=new Set(model?.hashes);
+export const verifyInput=meta=>assert(!known.has(meta.hash));
+export const marks=[1000,3000,5000,10000];
+export const partitions=precheck?4:spec.partitions;
+assert(Number.isInteger(partitions)&&partitions>=1&&partitions<=20);
+export const selected=entry=>!precheck||entry.cell===(3*entry.slot+1)%16;
+export const rowsFor=g=>design.filter(e=>selected(e)&&(precheck?e.slot:e.cell+e.slot*5+e.round*7)%partitions===g);
+export const replicates=precheck?1:spec.seeds;
+assert([1,2,3,4].includes(replicates));
+export function arms(entry,seed){
+  if(precheck)return ['base','repeat'];
+  const arms=['base','both','full'];
+  // The extra arms cover half the users in each preset and each
+  // budget, using a rule independent of scores and ownership draws.
+  const take=(entry.cell%4+Math.floor(entry.cell/8)+entry.g+entry.round)%2===0;
+  if(seed===0&&take&&spec.ablation)arms.push('formation','hand','repeat');
+  const r=random(entry.tag+'/order/'+entry.index+'/'+seed);
+  return arms.map(name=>[r(),name]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+}
+export const nonce=(entry,seed)=>entry.tag+'/search/'+entry.index+'/'+seed;
+export function handKey(input,candidate,kind){
+  if(!candidate?.policy?.startsWith('learned-hand-v9'))return null;
+  const field=api.field9(input,candidate.challengeIds);
+  const w=api.actorWeights9(api.hand,{field},candidate.policy);
+  const key=Object.keys(api.hand.models).find(k=>api.hand.models[k]===w);
+  assert(key);
+  return {key,changed:Object.hasOwn(patches[kind]?.hand??{},key)};
+}

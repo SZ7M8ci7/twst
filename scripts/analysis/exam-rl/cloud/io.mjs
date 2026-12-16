@@ -27,9 +27,9 @@ export function read(name){
 }
 
 // Fixed ordering once the workers report, including after runner rescheduling.
-export async function pooled(callback,limit=4){
+export async function pooled(callback,limit=4,worker="./train-worker.mjs"){
   const threads=Array.from({length:Math.min(os.availableParallelism(),limit)},()=>
-    new Worker(new URL('./train-worker.mjs',import.meta.url)));
+    new Worker(new URL(worker,import.meta.url)));
   const run=async(list,progress=()=>{})=>{
     const results=[];
     let next=0,done=0;

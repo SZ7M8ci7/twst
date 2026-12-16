@@ -1,6 +1,6 @@
 {
-  "stage": "fit",
-  "id": "v9-cloud-03",
+  "stage": "check",
+  "id": "v9-cloud-04",
   "training": {
     "offset": 2200,
     "perGroup": 504,
@@ -8,5 +8,13 @@
     "pairs": 4,
     "batch": 8
   },
-  "collectionRun": 49690107233
+  "comparison": {
+    "namespace": "v9-extra-pair-check-20261216",
+    "rounds": 1,
+    "seeds": 2,
+    "partitions": 16,
+    "blocks": 40,
+    "rareBlocks": 120,
+    "ablation": true
+  }
 }
