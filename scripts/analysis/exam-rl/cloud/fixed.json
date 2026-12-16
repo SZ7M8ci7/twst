@@ -1,7 +1,7 @@
 {
-  "id": "v9-fixed-01",
-  "namespace": "v9-extra-20261216-fixed-b",
-  "rounds": 1,
+  "id": "v9-fixed-02",
+  "namespace": "v9-extra-20261216-fixed-c",
+  "rounds": 3,
   "frozen": "ab289a3ed9e87a5fc8d9ceca100b92c39b13be811e831e9bc0ad392f14dfa3f4",
   "screen": 2,
   "blocks": 32

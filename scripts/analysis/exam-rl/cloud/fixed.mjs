@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,appendFileSync} from 'node:fs';
 import {read,write,root,pooled,runner,mean} from './io.mjs';
 import {digest} from './model.mjs';
-import {panel} from './panel.mjs';
+import {panel,account} from './panel.mjs';
 import {summary,interval,rnd,pairedChecks} from './paired.mjs';
 const spec=JSON.parse(readFileSync(new URL('./fixed.json',import.meta.url)));
-assert.equal(spec.rounds,1);
+assert([1,2,3].includes(spec.rounds));
 assert([1,2,3,4].includes(spec.screen)&&Number.isInteger(spec.blocks)&&spec.blocks>=8&&spec.blocks<=100);
 const design=panel(spec),arg=process.argv[2];
 const subset=g=>design.filter(e=>(e.slot+e.cell+Math.floor(e.cell/4))%4===g);
@@ -13,7 +13,7 @@ if(arg!=='report'){
   const g=Number(arg);
   assert.equal(digest(read('model/experiment.json')),spec.frozen);
   const list=subset(g).map(entry=>({spec,entry}));
-  assert.equal(list.length,48);
+  assert.equal(list.length,48*spec.rounds);
   const start=performance.now();
   const rows=await pooled(run=>run(list,(n)=>{if(n%4===0)console.log('Fixed-budget accounts',n,'of',list.length);}),4,'./fixed-worker.mjs');
   write('fixed/fixed-'+g+'.json.gz',{g,runner:runner(),spec,seconds:(performance.now()-start)/1000,rows});
@@ -28,6 +28,11 @@ if(arg!=='report'){
   }
   assert.equal(new Set(rows.map(r=>r.meta.roster)).size,design.length);
   assert(rows.every(r=>r.meta.budget===0&&r.meta.levels===0&&r.meta.newer>0));
+  // Check the actual ownership draws against the other two panels,
+  // including cards, limit breaks and levels, before estimating the effect.
+  const historical=['v9-extra-20261216-blind-a','v9-extra-20261216-fixed-b'].filter(ns=>ns!==spec.namespace);
+  const seen=new Set(historical.flatMap(namespace=>panel({namespace,rounds:1}).map(e=>account(spec,e).meta.roster)));
+  assert(!rows.some(r=>seen.has(r.meta.roster)));
   const measure=(key,name,source)=>{
     const pairs=source.map(r=>{
       const prev=r.results.base[key],current=r.results[name][key];
@@ -47,11 +52,11 @@ if(arg!=='report'){
   }
   const byExam=Object.fromEntries([...new Set(rows.map(r=>r.meta.exam))].sort().map(exam=>[
     exam,measure('pooled','selected',rows.filter(r=>r.meta.exam===exam))]));
-  const result={spec,runs,accounts:rows.length,games:rows.reduce((a,r)=>a+r.games,0),outcomes,byExam};
+  const result={spec,runs,disjointFrom:seen.size,accounts:rows.length,games:rows.reduce((a,r)=>a+r.games,0),outcomes,byExam};
   write('fixed-report/fixed.json',result);
   write('fixed-report/evidence.json.gz',rows);
   const md=['# 編成生成だけを更新した場合','',
-    '手札の重みを現行V9に固定。各方式で6案ずつ3系統を生成し、予選で選んだ1案を別乱数で再採点。学習・実時間比較とは異なる192手持ち。','',
+    '手札の重みを現行V9に固定。各方式で6案ずつ3系統を生成し、予選で選んだ1案を別乱数で再採点。学習・実時間比較とは異なる'+rows.length+'手持ち。','',
     '|編成案|更新|V9|更新後|変化率|95%信頼区間|改善 / 同等 / 低下 / 両方0|','|---|---|---:|---:|---:|---:|---:|'];
   for(const [k,arms] of Object.entries(outcomes))for(const [name,s] of Object.entries(arms)){
     const caption={pooled:'全18案',primary:'基本6案',counter:'別方針6案',group:'組み合わせ6案'}[k];
