@@ -1,6 +1,6 @@
 {
-  "stage": "check",
-  "id": "v9-cloud-07",
+  "stage": "archive",
+  "id": "v9-cloud-08",
   "training": {
     "offset": 2200,
     "perGroup": 504,
@@ -8,14 +8,5 @@
     "pairs": 4,
     "batch": 8
   },
-  "comparison": {
-    "namespace": "v9-cloud-workflow-check-a",
-    "rounds": 1,
-    "seeds": 2,
-    "partitions": 16,
-    "blocks": 40,
-    "rareBlocks": 120,
-    "ablation": true,
-    "classic": false
-  }
+  "modelRun": 49691196078
 }

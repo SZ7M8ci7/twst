@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {diagnostics} from './diagnostics.mjs';
 import {writeFileSync,appendFileSync} from 'node:fs';
 import {digest} from './model.mjs';
 import {spec,model,precheck,rowsFor,marks,replicates,partitions,design,selected,arms,nonce,verifyInput,fingerprints} from './experiment.mjs';
@@ -101,6 +102,7 @@ const meta={hands:entries.length,pairs:rows.length,lanes:6,seconds:10,marks,
   runs:[...new Set(hosts.map(h=>h.host.run))],runnerCPUs:[...new Set(hosts.map(h=>h.host.cpus))]};
 const extra=precheck?{}:{selectedVsFull:compare(rows,'both','full'),thirty:compare(rows,'both','base',30),
   fullThirty:compare(rows,'full','base',30)};
+if(!precheck)extra.diagnostics=diagnostics(rows);
 if(time.classic)extra.legacy=map(precheck?['base']:['base','both','full'],k=>compare(rows,k,'classic'));
 const report={runner:runner(),spec,meta,frozen,training:model?.summary??null,hosts,time,comparisons:compareAll,extra,fixedScope,slices};
 write('report/report.json',report);
@@ -129,7 +131,7 @@ const table=[
   '# '+(precheck?'V9再実行の確認':'V9の追加学習と10秒探索'),
   '',meta.hands+'手持ち、各'+replicates+'乱数。各方式とも6ワーカー、1台で順番に実行。V9系は10秒時点の推薦を別の乱数で採点。',
   '','## 推薦編成の300戦最高点の平均','',
-  '|比較対象|手持ち|現行V9|比較対象|差|平均との差|95%信頼区間|改善 / 同等 / 低下 / 両方0|',
+  '|方式|手持ち|現行V9点数|更新後点数|差|変化率|95%信頼区間|改善 / 同等 / 低下 / 両方0|',
   '|---|---:|---:|---:|---:|---:|---:|---:|',
   ...others.map(k=>{const s=compareAll[k];return '|'+[labels[k],s.n,rnd(s.a,1),rnd(s.b,1),rnd(s.delta,1),s.relative+'%',
     s.ci.percent?.map(x=>rnd(x,3)+'%').join(' ～ ')??'算出不可',[s.win,s.tie,s.loss,s.empty].join(' / ')].join('|')+'|';}),
