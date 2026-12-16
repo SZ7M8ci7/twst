@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {read,write,runner,root,mean} from './io.mjs';
-import {summary,interval,rnd,byAccount,compare,group} from './paired.mjs';
+import {summary,interval,rnd,byAccount,compare,group,label,score} from './paired.mjs';
 
 const spec=JSON.parse(fs.readFileSync(new URL('./review.json',import.meta.url)));
 if(process.argv[2]==='plan'){
@@ -92,7 +92,31 @@ if(sample.length){
       }),ratesN:reference.filter(x=>x>0).length};
   }
 }
-const summaryData={spec,runner:runner(),accounts:seen.size,matched,timed,fixed};
+const timing={};
+for(const arm of ['both','full','repeat']){
+  const relevant=raw.filter(r=>r.scores[arm]);
+  const clusters=Object.values(group(relevant,r=>r.meta.id));
+  const effectAt=(metric,name)=>{
+    const pairs=clusters.map(rs=>({meta:rs[0].meta,a:mean(rs.map(r=>metric(r.scores.base))),b:mean(rs.map(r=>metric(r.scores[arm])))}));
+    return many(pairs,arm+'/'+name);
+  };
+  timing[arm]={
+    moments:[1,3,5,10].map((seconds,i)=>({seconds,peak:effectAt(s=>s.peak[i],'peak'+seconds),
+      positiveBeforeDeadline:effectAt(s=>Number(s.peak[i]>0),'nonzero'+seconds)})),
+    first:effectAt(s=>s.first??10000,'first')
+  };
+}
+const versusClassic={};
+if(sample.length){
+  const labelFor=(r,k)=>label(score(r.audits.classic),score(r.audits[k]));
+  for(const r of sample){
+    const key=labelFor(r,'base')+'-to-'+labelFor(r,'both');
+    versusClassic[key]=(versusClassic[key]??0)+1;
+  }
+}
+const others=raw.filter(r=>r.meta.category!=='unified/ATTACK');
+const outsideUnifiedAttack=others.length?compare(others,'both'):null;
+const summaryData={spec,runner:runner(),accounts:seen.size,matched,timed,fixed,timing,versusClassic,outsideUnifiedAttack};
 write('review/sensitivity.json',summaryData);
 const md=['# 追加学習の効果の確認','',seen.size+'手持ちで所有・育成データの重複なし。3つの実験の学習モデル識別子と全推薦の照合に成功。','',
   '## 現行V9からの平均点差','',
