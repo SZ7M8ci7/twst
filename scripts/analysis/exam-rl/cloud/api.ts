@@ -19,3 +19,6 @@ export {basicProposals,basicMoves} from '@/domain/examSearch/v8Basic';
 export {attackProposals} from '@/domain/examSearch/v8Attack';
 export {attackMoves} from '@/domain/examSearch/v8AttackMoves';
 export {defenceProposals,defenceMoves} from '@/domain/examSearch/v8Defence';
+export {actorWeights9} from '@/domain/examSearch/v9Hand';
+export {groupProposals9} from '@/domain/examSearch/v9Groups';
+export {partnerMoves9} from '@/domain/examSearch/v9Partners';

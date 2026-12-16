@@ -1,4 +1,11 @@
 {
-  "stage": "preflight",
-  "id": "v9-cloud-01"
+  "stage": "collect",
+  "id": "v9-cloud-02",
+  "training": {
+    "offset": 2200,
+    "perGroup": 504,
+    "steps": 64,
+    "pairs": 4,
+    "batch": 8
+  }
 }
