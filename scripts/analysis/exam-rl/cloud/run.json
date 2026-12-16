@@ -1,6 +1,6 @@
 {
-  "stage": "archive",
-  "id": "v9-cloud-08",
+  "stage": "compare",
+  "id": "v9-cloud-09",
   "training": {
     "offset": 2200,
     "perGroup": 504,
@@ -8,5 +8,15 @@
     "pairs": 4,
     "batch": 8
   },
-  "modelRun": 49691196078
+  "frozen": "ab289a3ed9e87a5fc8d9ceca100b92c39b13be811e831e9bc0ad392f14dfa3f4",
+  "comparison": {
+    "namespace": "v9-extra-20261216-blind-a",
+    "rounds": 1,
+    "seeds": 2,
+    "partitions": 16,
+    "blocks": 40,
+    "rareBlocks": 120,
+    "ablation": true,
+    "classic": true
+  }
 }
