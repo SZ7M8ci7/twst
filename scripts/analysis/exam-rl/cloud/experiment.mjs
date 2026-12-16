@@ -12,7 +12,7 @@ if(model){
   assert.equal(model.schema,1);
   assert.equal(model.summary.keys.base,baseline);
   assert.deepEqual(model.config,config.training);
-  if(config.frozen)assert.equal(digest(model),config.frozen);
+  if(config.stage==='compare')assert.equal(digest(model),config.frozen);
 }
 export const patches={
   base:{},classic:{},repeat:{},both:data,full:all,
@@ -34,7 +34,15 @@ export const marks=[1000,3000,5000,10000];
 export const partitions=precheck?4:spec.partitions;
 assert(Number.isInteger(partitions)&&partitions>=1&&partitions<=20);
 export const selected=entry=>!precheck||entry.cell===(3*entry.slot+1)%16;
-export const rowsFor=g=>design.filter(e=>selected(e)&&(precheck?e.slot:e.cell+e.slot*5+e.round*7)%partitions===g);
+// Keep twelve slots and three 180 s comparisons on each of 16 runners.
+// Rotate ownership and growth independently of the measured results.
+function assignment(e){
+  if(precheck)return e.slot%partitions;
+  const setting=Number(e.budget===4)+2*Number(e.levels===10);
+  const bucket=(e.slot+setting+e.round)%4+4*((Math.floor(e.cell/4)+e.slot+e.round)%4);
+  return bucket%partitions;
+}
+export const rowsFor=g=>design.filter(e=>selected(e)&&assignment(e)===g);
 export const replicates=precheck?1:spec.seeds;
 assert([1,2,3,4].includes(replicates));
 export function arms(entry,seed){

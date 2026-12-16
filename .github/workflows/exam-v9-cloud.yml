@@ -15,14 +15,41 @@ env:
   CI: 'true'
   TZ: UTC
 jobs:
-  bench:
+  plan:
     if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 5
+    outputs:
+      stage: ${{ steps.plan.outputs.stage }}
+      parts: ${{ steps.plan.outputs.parts }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - id: plan
+        run: node "$LAB/plan.mjs"
+  collect:
+    needs: plan
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216' && needs.plan.outputs.stage == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -43,6 +70,187 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
       - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - run: node "$LAB/collect.mjs" ${{ matrix.part }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-collection-${{ matrix.part }}
+          path: artifacts/v9-cloud/collection
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  hand:
+    needs: collect
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: v9-collection-${{ matrix.part }}
+          path: artifacts/v9-cloud/collection
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.part == 5
+        with:
+          name: v9-collection-6
+          path: artifacts/v9-cloud/collection
+      - run: node "$LAB/hand.mjs" ${{ matrix.part }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-fixture-hand-${{ matrix.part }}
+          path: artifacts/v9-cloud/fitted
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+  formation:
+    needs: collect
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: v9-collection-*
+          merge-multiple: true
+          path: artifacts/v9-cloud/collection
+      - run: node --max-old-space-size=8192 "$LAB/formation.mjs"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-fixture-formation
+          path: artifacts/v9-cloud/fitted
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+  freeze:
+    needs: [plan, hand, formation]
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216' && always() && !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.stage != 'all' || (needs.hand.result == 'success' && needs.formation.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - name: Check the live simulator, policies and six workers
+        run: node "$LAB/smoke.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.plan.outputs.stage == 'all'
+        with:
+          pattern: v9-fixture-*
+          merge-multiple: true
+          path: artifacts/v9-cloud/fitted
+      - if: needs.plan.outputs.stage == 'all'
+        run: |
+          node "$LAB/merge.mjs"
+          node "$LAB/archive.mjs" pack
+      - if: needs.plan.outputs.stage == 'compare'
+        run: node "$LAB/archive.mjs" restore
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: needs.plan.outputs.stage == 'all'
+        with:
+          name: v9-snapshot
+          path: artifacts/v9-cloud/snapshot
+          compression-level: 0
+          retention-days: 60
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: needs.plan.outputs.stage != 'check'
+        with:
+          name: v9-frozen-model
+          path: artifacts/v9-cloud/model
+          compression-level: 0
+          retention-days: 60
+          if-no-files-found: error
+  bench:
+    needs: [plan, freeze]
+    if: always() && !cancelled() && needs.freeze.result == 'success' && github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.plan.outputs.stage != 'check'
+        with:
+          name: v9-frozen-model
+          path: artifacts/v9-cloud/model
       - name: Run one search at a time, with six workers
         run: node "$LAB/bench.mjs" ${{ matrix.part }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -62,8 +270,8 @@ jobs:
           retention-days: 30
           if-no-files-found: error
   report:
-    needs: bench
-    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    needs: [plan, bench]
+    if: always() && !cancelled() && needs.bench.result == 'success' && github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     steps:
@@ -86,6 +294,11 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
       - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: needs.plan.outputs.stage != 'check'
+        with:
+          name: v9-frozen-model
+          path: artifacts/v9-cloud/model
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: v9-rows-*
