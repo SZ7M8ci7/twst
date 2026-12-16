@@ -2,7 +2,7 @@ import {parentPort,workerData} from 'node:worker_threads';
 import {api,install,outcome} from './model.mjs';
 const key=install(workerData.patch);
 let calls=0,best=0,total=0;
-const times=[1000,3000,5000,10000],buckets=[0,0,0,0];
+const buckets=[0,0,0,0,0,0,0];
 const skew=performance.timeOrigin-workerData.origin-workerData.start;
 const records=[];
 globalThis.__traceV9=host=>{
@@ -13,7 +13,7 @@ globalThis.__traceV9=host=>{
     const time=skew+performance.now();
     if(time<=workerData.deadline){
       calls++;
-      const bucket=time<=times[0]?0:time<=times[1]?1:time<=times[2]?2:3;
+      const bucket=time<=1000?0:time<=3000?1:time<=5000?2:time<=10000?3:time<=30000?4:time<=60000?5:6;
       buckets[bucket]++;
       const v=outcome(t);
       if(v>best){best=v;records.push([time,v]);}

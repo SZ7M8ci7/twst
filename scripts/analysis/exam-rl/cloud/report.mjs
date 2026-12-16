@@ -51,17 +51,18 @@ assert.equal(rosters.size,entries.length);
 assert.equal(new Set(rows.map(r=>r.audits.base.prefix)).size,rows.length);
 const unique=rows.filter(r=>!r.seed).map(r=>r.meta);
 const names=[...new Set(rows.flatMap(r=>r.order))];
-const others=[...new Set(rows.flatMap(r=>Object.keys(r.audits)))].filter(k=>k!=='base');
+const others=[...new Set(rows.flatMap(r=>Object.keys(r.audits)))].filter(k=>k!=='base'&&k!=='classic');
 const map=(xs,fn)=>Object.fromEntries(xs.map(k=>[k,fn(k)]));
 function timing(name){
   const a=rows.filter(r=>r.scores[name]),zs=a.map(r=>r.scores[name]);
+  const deadlines=name==='classic'?[...marks,30000,60000,180000]:marks;
   const duration=zs.map(r=>r.ms).sort((a,b)=>a-b);
   const first=zs.filter(x=>x.first!==null).map(r=>r.first).sort((a,b)=>a-b);
   return {n:zs.length,elapsed:rnd(mean(duration),1),p95:rnd(duration[Math.floor(.95*duration.length)],1),
-    missing:zs.filter(x=>!x.candidate).length,late:zs.filter(x=>x.ms>10000).length,
+    missing:zs.filter(x=>!x.candidate).length,late:zs.filter(x=>x.ms>deadlines.at(-1)).length,
     firstMedian:first.length?rnd(first[first.length>>1],1):null,
-    peak:marks.map((_,i)=>rnd(mean(zs.map(x=>x.peak[i])),1)),
-    calls:marks.map((_,i)=>rnd(mean(zs.map(x=>x.throughput[i])),1)),
+    peak:deadlines.map((_,i)=>rnd(mean(zs.map(x=>x.peak[i])),1)),
+    calls:deadlines.map((_,i)=>rnd(mean(zs.map(x=>x.throughput[i])),1)),
     usesNew:zs.filter(x=>x.newCards>0).length,usesFour:zs.filter(x=>x.cost===4).length,
     changedRoute:zs.filter(x=>x.route?.changed).length,
     differentRoster:a.filter(r=>r.scores.base.action?.roster!==r.scores[name].action?.roster).length,
@@ -100,6 +101,7 @@ const meta={hands:entries.length,pairs:rows.length,lanes:6,seconds:10,marks,
   runs:[...new Set(hosts.map(h=>h.host.run))],runnerCPUs:[...new Set(hosts.map(h=>h.host.cpus))]};
 const extra=precheck?{}:{selectedVsFull:compare(rows,'both','full'),thirty:compare(rows,'both','base',30),
   fullThirty:compare(rows,'full','base',30)};
+if(time.classic)extra.legacy=map(precheck?['base']:['base','both','full'],k=>compare(rows,k,'classic'));
 const report={runner:runner(),spec,meta,frozen,training:model?.summary??null,hosts,time,comparisons:compareAll,extra,fixedScope,slices};
 write('report/report.json',report);
 write('report/raw.json.gz',rows);
@@ -107,11 +109,11 @@ write('report/model.json',model);
 
 const csv=fields=>fields.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',');
 const raw=[csv(['account','exam','ssr','new_ssr','ownership','growth','max_breaks','max_levels','seed','arm','order','score300','score30','battles',
-  'peak1','peak3','peak5','peak10','calls1','calls3','calls5','calls10','end_ms','first_ms','spent','new_cards','policy','weights_changed','recommendation_sha256'])];
+  'peak1','peak3','peak5','peak10','peak30','peak60','peak180','calls1','calls3','calls5','calls10','calls30','calls60','calls180','end_ms','first_ms','spent','new_cards','policy','weights_changed','recommendation_sha256'])];
 for(const {meta:m,seed,order,scores,audits} of rows)for(const [name,a] of Object.entries(audits)){
   const z=scores[name],c=z??scores.base;
   raw.push(csv([m.id,m.exam,m.ssr,m.newer,m.style,m.growth,m.budget,m.levels,seed,name,z?order.indexOf(name)+1:'',
-    rnd(score(a)),rnd(score(a,30)),a.games,...(z?.peak??Array(4)),...(z?.throughput??Array(4)),z?rnd(z.ms,2):'',z?.first?rnd(z.first,2):'',
+    rnd(score(a)),rnd(score(a,30)),a.games,...Array.from({length:7},(_,i)=>z?.peak[i]),...Array.from({length:7},(_,i)=>z?.throughput[i]),z?rnd(z.ms,2):'',z?.first?rnd(z.first,2):'',
     c.cost,c.newCards,c.candidate?.policy,Number(!!a.route?.changed),a.action]));
 }
 writeFileSync(root+'/report/searches.csv','\ufeff'+raw.join('\r\n')+'\r\n');
@@ -125,7 +127,7 @@ const labels={base:'現行V9',both:'選定した更新',full:'すべて最終段
   repeat:'現行V9再実行',fixed:'同じ編成で手札のみ選定',fixedAll:'同じ編成で手札のみ最終段階'};
 const table=[
   '# '+(precheck?'V9再実行の確認':'V9の追加学習と10秒探索'),
-  '',meta.hands+'手持ち、各'+replicates+'乱数。各方式とも6ワーカー、1台で順番に実行。10秒時点の推薦を別の乱数で採点。',
+  '',meta.hands+'手持ち、各'+replicates+'乱数。各方式とも6ワーカー、1台で順番に実行。V9系は10秒時点の推薦を別の乱数で採点。',
   '','## 推薦編成の300戦最高点の平均','',
   '|比較対象|手持ち|現行V9|比較対象|差|平均との差|95%信頼区間|改善 / 同等 / 低下 / 両方0|',
   '|---|---:|---:|---:|---:|---:|---:|---:|',
@@ -135,7 +137,9 @@ const table=[
   '','## 探索中の最高点の平均','',
   '|方式|実行数|1秒|3秒|5秒|10秒|10秒の平均戦闘数|10秒で推薦なし|',
   '|---|---:|---:|---:|---:|---:|---:|---:|',
-  ...names.map(k=>{const t=time[k];return '|'+[labels[k],t.n,...t.peak,t.calls.at(-1),t.missing].join('|')+'|';}),
+  ...names.filter(k=>k!=='classic').map(k=>{const t=time[k];return '|'+[labels[k],t.n,...t.peak,t.calls.at(-1),t.missing].join('|')+'|';}),
+  ...(time.classic?['','## 従来3分との比較','','追加凸・追加レベルともに0、最初の探索乱数だけを使用。従来も6ワーカー。',
+    ...Object.entries(extra.legacy).map(([name,s])=>'- '+labels[name]+' は '+s.n+'件中 '+(s.win+s.tie)+'件が同等以上。平均差 '+s.delta+' 点。')]:[]),
   '','探索中は通常の戦闘の最高点。推薦の評価には探索と独立した乱数を使用。計測対象にブラウザ描画は含めない。',''
 ].join('\n');
 writeFileSync(root+'/report/summary.md',table);

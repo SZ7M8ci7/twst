@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {Worker as Thread} from 'node:worker_threads';
-import {api,install} from './model.mjs';
+import {api,install,parts} from './model.mjs';
 import {checkCandidate} from '../hybrid-bench-protocol.mjs';
 import {rt} from './model.mjs';
 
@@ -10,6 +10,8 @@ export const lanes=6;
 let nextId=0;
 export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
   const key=install(patch);
+  // Each arm transfers a complete model of identical shape to the six threads.
+  const packed=Object.fromEntries(parts.map(k=>[k,api[k].models]));
   const id=++nextId;
   const display=api.searchDisplayInput(input,mode);
   const timeline=[],children=[],closing=[],proofs=[];
@@ -22,7 +24,7 @@ export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
   globalThis.Worker=class{
     constructor(){
       children.push(this);
-      this.t=new Thread(new URL('./island.mjs',import.meta.url),{workerData:{patch,origin,start,deadline:durationMs}});
+      this.t=new Thread(new URL('./island.mjs',import.meta.url),{workerData:{patch:packed,origin,start,deadline:durationMs}});
       this.t.on('error',fail);
       this.t.on('message',data=>{
         if(this.closed)return;
@@ -63,7 +65,7 @@ export async function search(input,nonce,patch={},durationMs=10000,mode='v7'){
     const candidate=at(durationMs);
     if(candidate)checkCandidate(rt,input,candidate);
     return {key,nonce,ms,mode,first:timeline[0]?.ms??null,lanes:proofs.length,peaks,
-      throughput:[0,1,2,3].map(i=>proofs.reduce((s,p)=>s+p.buckets.slice(0,i+1).reduce((a,b)=>a+b,0),0)),
+      throughput:(durationMs>10000?[0,1,2,3,4,5,6]:[0,1,2,3]).map(i=>proofs.reduce((s,p)=>s+p.buckets.slice(0,i+1).reduce((a,b)=>a+b,0),0)),
       total:proofs.reduce((s,p)=>s+p.total,0),
       calls:proofs.reduce((s,p)=>s+p.calls,0),candidate,
       recommendations:[1000,3000,5000,10000].filter(t=>t<=durationMs).map(t=>[t,at(t)])};

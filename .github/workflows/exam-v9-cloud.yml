@@ -15,7 +15,54 @@ env:
   CI: 'true'
   TZ: UTC
 jobs:
+  bench:
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: timeout 100 node "$LAB/build.mjs" || timeout 100 node "$LAB/build.mjs"
+      - name: Run one search at a time, with six workers
+        run: node "$LAB/bench.mjs" ${{ matrix.part }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-search-${{ matrix.part }}
+          path: artifacts/v9-cloud/search
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+      - name: Score fixed recommendations on new battle seeds
+        run: node "$LAB/audit.mjs" ${{ matrix.part }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: v9-rows-${{ matrix.part }}
+          path: artifacts/v9-cloud/rows
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
   report:
+    needs: bench
     if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 16
@@ -44,8 +91,6 @@ jobs:
           pattern: v9-rows-*
           merge-multiple: true
           path: artifacts/v9-cloud/rows
-          github-token: ${{ github.token }}
-          run-id: 49691516535
       - run: node "$LAB/report.mjs"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

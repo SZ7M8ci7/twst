@@ -15,7 +15,7 @@ if(model){
   if(config.frozen)assert.equal(digest(model),config.frozen);
 }
 export const patches={
-  base:{},repeat:{},both:data,full:all,
+  base:{},classic:{},repeat:{},both:data,full:all,
   hand:{hand:all.hand??{}},formation:{formation:all.formation??{},groups:all.groups??{}},
   fixed:{hand:data.hand??{}},fixedAll:{hand:all.hand??{}},
 };
@@ -38,12 +38,14 @@ export const rowsFor=g=>design.filter(e=>selected(e)&&(precheck?e.slot:e.cell+e.
 export const replicates=precheck?1:spec.seeds;
 assert([1,2,3,4].includes(replicates));
 export function arms(entry,seed){
-  if(precheck)return ['base','repeat'];
-  const arms=['base','both','full'];
+  const arms=precheck?['base','repeat']:['base','both','full'];
+  // The legacy comparator has a cost-first display. Compare only the
+  // original no-upgrade conditions so ranking goals remain identical.
+  if(spec.classic&&entry.budget===0&&entry.levels===0&&seed===0)arms.push('classic');
   // The extra arms cover half the users in each preset and each
   // budget, using a rule independent of scores and ownership draws.
   const take=(entry.cell%4+Math.floor(entry.cell/8)+entry.g+entry.round)%2===0;
-  if(seed===0&&take&&spec.ablation)arms.push('formation','hand','repeat');
+  if(!precheck&&seed===0&&take&&spec.ablation)arms.push('formation','hand','repeat');
   const r=random(entry.tag+'/order/'+entry.index+'/'+seed);
   return arms.map(name=>[r(),name]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
 }

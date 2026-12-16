@@ -33,6 +33,7 @@ export const group=(list,key)=>Object.groupBy(list,key);
 export function interval(pairs,key,B=10000){
   const r=random('v9-bootstrap/'+key);
   const strata=Object.values(group(pairs,p=>p.meta.slot));
+  if(strata.every(s=>s.length===1))return {replicates:0,points:null,percent:null};
   const points=[],pct=[];
   for(let rep=0;rep<B;rep++){
     let a=0,b=0;
@@ -79,5 +80,6 @@ export function pairedChecks(){
   const mock=(a,b,seed)=>({seed,meta:{id:12,slot:9},audits:{base:{games:600,peaks:[a,a]},new:{games:600,peaks:[b,b]}}});
   const p=byAccount([mock(80,82,0),mock(120,118,1)],'new');
   assert.equal(p.length,1);assert.equal(p[0].result,'tie');assert.equal(p[0].a,100);
-  assert.deepEqual(interval(p,'unit-test',100).points,[0,0]);
+  assert.equal(interval(p,'unit-test',100).points,null);
+  assert.deepEqual(interval([...p,...p],'unit-test',100).points,[0,0]);
 }
