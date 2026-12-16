@@ -1,0 +1,119 @@
+{
+  "version": "hand-choice-v7.2",
+  "cutoff": "2025-11",
+  "training": [
+    "2026/09-2水DF",
+    "2026/09-2無BS",
+    "2026/10-1木BS",
+    "2026/10-1火ATK",
+    "2026/10-2全DF",
+    "2026/10-2無ATK",
+    "第17回統一水DF",
+    "第18回統一全BS",
+    "第18回統一木BS",
+    "第18回統一水ATK",
+    "第18回統一火DF",
+    "第18回統一無ATK"
+  ],
+  "stamp": "4464fad85cca04a81c970fb7e616db0574624cbb45eb8850b5b7a7852451b9cb",
+  "models": {
+    "normal/BASIC": {
+      "split": -1,
+      "threshold": 0,
+      "left": [
+        "learned-hand-v3",
+        "effects-finish-5",
+        "effects-finish-4",
+        "effects-score"
+      ],
+      "right": [
+        "learned-hand-v3",
+        "effects-finish-5",
+        "effects-finish-4",
+        "effects-score"
+      ]
+    },
+    "normal/ATTACK": {
+      "split": -1,
+      "threshold": 0,
+      "left": [
+        "effects-duo",
+        "effects-score",
+        "learned-hand-v3",
+        "effects-reserve"
+      ],
+      "right": [
+        "effects-duo",
+        "effects-score",
+        "learned-hand-v3",
+        "effects-reserve"
+      ]
+    },
+    "normal/DEFENCE": {
+      "split": -1,
+      "threshold": 0,
+      "left": [
+        "effects-score",
+        "effects-public",
+        "learned-hand-v3",
+        "effects-reserve"
+      ],
+      "right": [
+        "effects-score",
+        "effects-public",
+        "learned-hand-v3",
+        "effects-reserve"
+      ]
+    },
+    "unified/BASIC": {
+      "split": 6,
+      "threshold": 57826.86,
+      "left": [
+        "learned-hand-v3",
+        "effects-finish-5",
+        "effects-finish-4",
+        "effects-score",
+        "effects-finish-3"
+      ],
+      "right": [
+        "learned-hand-v3",
+        "effects-score",
+        "effects-finish-5",
+        "effects-finish-4",
+        "effects-finish-3"
+      ]
+    },
+    "unified/ATTACK": {
+      "split": -1,
+      "threshold": 0,
+      "left": [
+        "effects-duo",
+        "effects-score",
+        "learned-hand-v3",
+        "effects-reserve"
+      ],
+      "right": [
+        "effects-duo",
+        "effects-score",
+        "learned-hand-v3",
+        "effects-reserve"
+      ]
+    },
+    "unified/DEFENCE": {
+      "split": -1,
+      "threshold": 0,
+      "left": [
+        "effects-score",
+        "effects-public",
+        "learned-hand-v3",
+        "effects-reserve"
+      ],
+      "right": [
+        "effects-score",
+        "effects-public",
+        "learned-hand-v3",
+        "effects-reserve"
+      ]
+    }
+  }
+}

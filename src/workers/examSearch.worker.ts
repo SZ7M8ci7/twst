@@ -1,33 +1,45 @@
 import cards from '@/assets/chara.json';
 import { validateInput, candidateSatisfiesConstraints } from '@/domain/examSearch/variants';
 import { constrainCheckpoint } from '@/domain/examSearch/requiredCheckpoint';
+import {poolValidation9} from '@/domain/examSearch/v9Validation';
 import { createParallelCheckpoint, aggregateIslandProgress, chooseIslandCount, mergeIslandResults } from '@/domain/examSearch/islands';
-import type { SearchInput, Candidate, SearchProgress } from '@/domain/examSearch/types';
-import { MAX_ISLANDS } from '@/domain/examSearch/types';
+import type { SearchInput, Candidate, ExamSearchMode, SearchProgress } from '@/domain/examSearch/types';
+import { MAX_ISLANDS, searchDisplayInput } from '@/domain/examSearch/types';
 import type { SessionCheckpoint } from '@/domain/examSearch/scheduler';
-import { displayProgress } from '@/domain/examSearch/statistics';
+import { displayProgress, rankForDisplay } from '@/domain/examSearch/statistics';
+import { choosePaired, type PairedDecision } from '@/domain/examSearch/pairedDecision';
+import { checkpointRows } from '@/domain/examSearch/earlyResults';
+import { checkpointBestBattle } from '@/domain/examSearch/bestBattle';
 import { benchmarkWinner } from '@/domain/examSearch/benchmark';
 import { BENCHMARK_ISLANDS, benchmarkIslandWork, type BenchmarkDepth, type BenchmarkWork } from '@/domain/examSearch/benchmarkWork';
 
 const catalog = Object.fromEntries(cards.map(c => [c.name, c]));
 const catalogVersion = JSON.stringify(cards).split('').reduce((hash, c) => Math.imul(hash ^ c.charCodeAt(0), 16777619), 2166136261).toString(16);
 type ParallelCheckpoint = SessionCheckpoint & { parallel?: { baseNonce: string; checkpoints: SessionCheckpoint[]; owners: Record<string, number> } };
-type Request = { method: 'start'; id: number; input: SearchInput; durationMs?: number; continuous?: boolean; benchmarkDepth?: BenchmarkDepth }
-  | { method: 'resume' | 'evaluate'; id: number; durationMs: number; continuous?: boolean; input?: SearchInput; checkpoint?: ParallelCheckpoint; catalogVersion?: string; candidateId?: string }
+type Request = { method: 'start'; id: number; input: SearchInput; searchMode?: ExamSearchMode; durationMs?: number; continuous?: boolean; benchmarkDepth?: BenchmarkDepth; finishBy?:number }
+  | { method: 'resume' | 'evaluate'; id: number; durationMs: number; continuous?: boolean; input?: SearchInput; checkpoint?: ParallelCheckpoint; catalogVersion?: string; candidateId?: string; finishBy?: number }
   | { method: 'stop'; id: number }
   | { method: 'preview'; id: number; input: SearchInput; candidate: Candidate; best?: {seed:string;score:number} };
-type ChildRequest = { method: 'start'; id: number; island: number; islandCount: number; input: SearchInput; durationMs: number; work?: BenchmarkWork; continuous?: boolean; deadline: number; nonce: string; serialize: false }
+type ChildRequest = { pairedPrefix?: string } & ({ method: 'start'; id: number; island: number; islandCount: number; input: SearchInput; searchMode?: ExamSearchMode; durationMs: number; work?: BenchmarkWork; continuous?: boolean; deadline: number; nonce: string; serialize: false }
   | { method: 'resume' | 'evaluate'; id: number; island: number; durationMs: number; continuous?: boolean; deadline: number; input: SearchInput; checkpoint: SessionCheckpoint; catalogVersion: string; serialize: false; candidateId?: string; nonce?: string }
   | { method: 'stop'; id: number }
-  | { method: 'preview'; id: number; island: number; input: SearchInput; candidate: Candidate; best?: {seed:string;score:number} };
+  | { method: 'preview'; id: number; island: number; input: SearchInput; candidate: Candidate; best?: {seed:string;score:number} });
 type ChildOperationRequest = Exclude<ChildRequest, { method: 'stop' }>;
+type Exchange = { method:'share'; id:number; candidate:Candidate; confirm?:boolean };
 type ChildMessage = { id: number; island: number; progress?: SearchProgress; checkpoint?: SessionCheckpoint; catalogVersion?: string; preview?: unknown; error?: string; diagnostic?: { stack?: string };
   boot?: { stage: 'loading' | 'loaded'; url: string }; bootstrapError?: { message: string; stack?: string; url: string;
     diagnostic?: { bootstrapUrl?: string; runtimeSpecifier?: string; failedUrl?: string; resources?: Array<{ name: string; responseStatus: number | null; duration: number }> } } };
 type Child = { worker?: Pick<Worker, 'postMessage' | 'terminate'>; island: number; finished: boolean; validMessageSeen: boolean; retryCount: number;
   originalRequest?: ChildOperationRequest; bootstrapStage?: 'loading' | 'loaded'; bootstrapUrl?: string };
 type Operation = {
+  paired?: boolean;
+  pairedDecision?: PairedDecision;
   winnerOnly: boolean;
+  preferPeakDuplicate: boolean;
+  preferMoreTrials: boolean;
+  sharedLeader?: string;
+  confirmations?: string[];
+  lastRender?: number;
   id: number; method: Request['method']; input: SearchInput; startedAt: number; deadline: number; baseElapsed: number; baseNonce: string;
   children: Child[]; checkpoints: Array<SessionCheckpoint | undefined>; progresses: Array<SearchProgress | undefined>;
   owners: Record<string, number>; required: Set<number>; stopping: boolean;
@@ -38,17 +50,61 @@ let requestActive = false;
 let childRequest = 0;
 
 function checkpointProgress(checkpoint: SessionCheckpoint, input: SearchInput): SearchProgress {
-  const finalists=checkpoint.finalists.filter(result=>candidateSatisfiesConstraints(input,result.candidate,catalog));
+  input=searchDisplayInput(input,checkpoint.searchMode);
+  const finalists=checkpointRows(input,checkpoint).filter(result=>candidateSatisfiesConstraints(input,result.candidate,catalog));
+  const bestBattle = input.preset.kind === 'BASIC' ? checkpointBestBattle(checkpoint) : undefined;
   return displayProgress({ phase: 'done', generated: checkpoint.generatedCount ?? checkpoint.seen.length, evaluated: checkpoint.evaluatedCount ?? checkpoint.pool.length,
-    tasksDone: checkpoint.cursor, tasksTotal: checkpoint.tasksTotal ?? checkpoint.cursor, elapsedMs: checkpoint.elapsed, results: finalists }, input.attempts, input.desiredProbability);
+    ...(bestBattle && { bestBattle }),
+    tasksDone: checkpoint.cursor, tasksTotal: checkpoint.tasksTotal ?? checkpoint.cursor, elapsedMs: checkpoint.elapsed, results: finalists }, input.target, input.attempts, input.desiredProbability,input.displayGoal);
 }
-function postAggregate(op: Operation, finalPhase?: 'done' | 'stopped') {
+function postAggregate(op: Operation, finalPhase?: 'done' | 'stopped', finalRows?:SearchProgress['results']) {
   // Benchmark duplicates are merged in island order, independent of message arrival.
   if (op.winnerOnly) return;
-  const merged = aggregateIslandProgress(op.progresses, op.owners);
+  const merged = aggregateIslandProgress(op.progresses, op.owners, op.preferPeakDuplicate, op.preferMoreTrials);
   op.owners = merged.owners;
+  if(finalRows)merged.progress.results=finalRows;
+  if (op.preferMoreTrials && !op.stopping && !finalPhase && op.method !== 'evaluate' && op.children.length > 3) {
+    // Migrate a validated formation only. Each recipient must generate a
+    // legal mutation and run its own trials. Never copy a score or a seed.
+    const rows = merged.progress.results.filter(r => (r.validationSummary?.metrics.n ?? 0) >= 320 && (r.validationBest?.score ?? 0) > 0);
+    const input=searchDisplayInput(op.input, 'v7');
+    const ranked=rankForDisplay(rows,input);
+    const leader=ranked[0]?.candidate;
+    // Give the top three to the independent workers. Once a specialist
+    // has finished its own validation it can check a low-count challenger
+    // as well. Only the candidate travels, never its samples.
+    if(leader&&input.displayGoal==='expected'&&op.deadline-Date.now()<4800){
+      const requested=op.confirmations??=[];
+      const probes=ranked.slice(0,6).filter(t=>(t.validationSummary?.metrics.n??0)<
+        (input.preset.kind==='ATTACK'&&input.supports.length?2304:1440));
+      const choices=probes.length?probes:ranked.slice(0,3);
+      for(const child of op.children){
+        if(child.finished)continue;
+        const c=(child.island<3?ranked[child.island%ranked.length]:choices[(child.island-3)%choices.length]).candidate;
+        if(c.id===requested[child.island])continue;
+        requested[child.island]=c.id;
+        child.worker?.postMessage({method:'share',id:op.id,candidate:c,confirm:true} satisfies Exchange);
+      }
+    }
+    if (leader && leader.id !== op.sharedLeader) {
+      op.sharedLeader = leader.id;
+      for (const child of op.children) {
+        if (child.finished || child.island < 3 || child.island === op.owners[leader.id]) continue;
+        child.worker?.postMessage({method:'share', id:op.id, candidate:leader} satisfies Exchange);
+      }
+    }
+  }
   const progress = { ...merged.progress, elapsedMs: op.baseElapsed + Math.max(0, Date.now() - op.startedAt), ...(finalPhase ? { phase: finalPhase } : {}) };
-  self.postMessage({ id: op.id, progress });
+  if (op.preferMoreTrials && !finalPhase) {
+    // Six workers can each publish multiple top-ups in one frame. Keep
+    // migration immediate, but avoid queueing obsolete table renders in
+    // front of the final result. Never delay the first or final display.
+    const now = Date.now();
+    if (op.lastRender !== undefined && now - op.lastRender < 180) return;
+    if (progress.results.length) op.lastRender = now;
+  }
+  if(op.paired && !finalPhase && progress.phase==='done')progress.phase='validate';
+  self.postMessage({ id: op.id, progress: op.pairedDecision ? {...progress,pairedDecision:op.pairedDecision}:progress });
 }
 function stopChildren(op: Operation) {
   for (const child of op.children) {
@@ -89,20 +145,26 @@ function handleChild(op: Operation, child: Child, data: ChildMessage) {
   if (![...op.required].every(index => op.children.find(c => c.island === index)?.finished)) return;
   const checkpoints = op.checkpoints
     .filter((checkpoint): checkpoint is SessionCheckpoint => !!checkpoint)
-    .map(checkpoint => ({ ...checkpoint,
-      pool: checkpoint.pool.filter(result=>candidateSatisfiesConstraints(op.input,result.candidate,catalog)),
-      finalists: checkpoint.finalists.filter(result=>candidateSatisfiesConstraints(op.input,result.candidate,catalog)),
-      pending: checkpoint.pending.filter(result=>candidateSatisfiesConstraints(op.input,result.candidate,catalog)),
-    }));
-  const merged = mergeIslandResults(checkpoints.map(checkpoint => checkpoint.finalists
-    .filter(result=>candidateSatisfiesConstraints(op.input,result.candidate,catalog))), op.owners);
+    .map(checkpoint => constrainCheckpoint(op.input, checkpoint, catalog));
+  const merged = mergeIslandResults(checkpoints.map(checkpoint => checkpoint.finalists), op.owners, op.preferPeakDuplicate, op.preferMoreTrials);
   op.owners = merged.owners;
   if (op.winnerOnly) {
     self.postMessage({ id: op.id, winner: benchmarkWinner(merged.results) });
   } else {
     const checkpoint = createParallelCheckpoint(checkpoints, op.baseNonce, op.owners, op.baseElapsed + Date.now() - op.startedAt) as ParallelCheckpoint;
-    checkpoint.finalists = merged.results;
-    postAggregate(op, op.stopping ? 'stopped' : 'done');
+    checkpoint.finalists = op.preferMoreTrials ? poolValidation9(checkpoints,merged.results) : merged.results;
+    if(op.paired){
+      checkpoint.searchMode='paired';
+      if(!op.stopping && op.method!=='evaluate'){
+        const decision=choosePaired(checkpoints[0].pairedSample,checkpoints[1].pairedSample);
+        if(decision && merged.results.some(r=>r.candidate.id===decision.winner)){
+          op.pairedDecision=checkpoint.pairedDecision=decision;
+        }
+      }
+    }
+    op.progresses = checkpoints.map(childCheckpoint => checkpointProgress(childCheckpoint, op.input));
+    postAggregate(op, op.stopping ? 'stopped' : 'done',
+      op.preferMoreTrials ? checkpointProgress(checkpoint,op.input).results : undefined);
     self.postMessage({ id: op.id, checkpoint, catalogVersion });
   }
   terminateChildren(op); operation = null; requestActive = false;
@@ -177,15 +239,25 @@ function makeOperation(data: Request, checkpoints: SessionCheckpoint[], owners: 
   const totalMs = Math.max(0, Math.min(180000, requestedMs));
   const reserveMs = count > 3 ? Math.min(8000, totalMs * 0.05) : Math.min(4000, totalMs * 0.025);
   const fixedWork = data.method === 'start' && data.benchmarkDepth !== undefined;
-  const deadline = fixedWork ? Infinity : startedAt + totalMs - reserveMs;
+  const mode = data.method === 'start' ? data.searchMode : checkpoints[0]?.searchMode;
+  const cutoff = (data.method === 'start' || data.method === 'resume') && mode === 'v7'
+    && Number.isFinite(data.finishBy) ? data.finishBy! : Infinity;
+  const deadline = fixedWork ? Infinity : Math.min(cutoff,startedAt + totalMs - reserveMs);
   const input = 'input' in data && data.input ? data.input : ({} as SearchInput);
+  const paired = data.method==='start' ? mode==='paired' :
+    'checkpoint' in data && data.checkpoint?.searchMode==='paired';
   const baseElapsed = baseElapsedOverride ?? (checkpoints.length ? Math.max(...checkpoints.map(checkpoint => checkpoint.elapsed ?? 0)) : 0);
   const progresses = Array.from({ length: count }, (_, island) => checkpoints[island] ? checkpointProgress(checkpoints[island]!, input) :
     { phase: 'generate' as const, generated: 0, evaluated: 0, tasksDone: 0, tasksTotal: 0, elapsedMs: 0, results: [] });
   const children: Child[] = Array.from({ length: count }, (_, island) => ({ worker: undefined, island,
     finished: !activeIslands.includes(island), validMessageSeen: false, retryCount: 0 }));
   const op: Operation = { id: data.id, method: data.method, input, startedAt, deadline, baseElapsed, baseNonce,
-    winnerOnly: fixedWork,
+    winnerOnly: fixedWork, paired,
+    // V6 scores expected outcomes. Keep a stable owner for the same team and
+    // policy instead of switching to the island that got one unusually high draw.
+    // The separate bestBattle record remains available when sorting by peak.
+    preferPeakDuplicate: input.preset?.kind === 'BASIC' && mode !== 'v6' && mode !== 'v7' && !paired,
+    preferMoreTrials: mode === 'v7',
     children, checkpoints: Array.from({ length: count }, (_, i) => checkpoints[i]), progresses: Array.from({ length: count }, (_, i) => progresses[i]),
     owners: { ...owners }, required: new Set<number>(), stopping: false };
   try {
@@ -205,8 +277,12 @@ function sendOperation(op: Operation, data: SearchRequest, checkpoints: SessionC
   for (const child of op.children) {
     if (child.finished || !child.worker) continue;
     const island = child.island; op.required.add(island);
+    const pairedPrefix=op.paired && data.method!=='evaluate'
+      ?op.baseNonce+':paired:'+op.baseElapsed+':':undefined;
     if (data.method === 'start') {
-      sendChildRequest(child, { method: 'start', id: op.id, island, islandCount: op.children.length, input: data.input, durationMs: data.durationMs ?? 0, continuous: data.continuous, deadline: op.deadline,
+      sendChildRequest(child, { method: 'start', id: op.id, island, islandCount: op.paired?1:op.children.length,
+        input: data.input, searchMode: op.paired?(island===0?'heuristic':'v6'):data.searchMode, pairedPrefix,
+        durationMs: data.durationMs ?? 0, continuous: data.continuous, deadline: op.deadline,
         work: data.benchmarkDepth && benchmarkIslandWork(data.input.preset, data.benchmarkDepth, island),
         nonce: `${op.baseNonce}:island:${island}`, serialize: false });
     } else {
@@ -214,14 +290,15 @@ function sendOperation(op: Operation, data: SearchRequest, checkpoints: SessionC
       if (!checkpoint) { failOperation(op, 'Saved island checkpoint is missing.'); return; }
       sendChildRequest(child, { method: data.method, id: op.id, island, input: data.input!, durationMs: data.durationMs, continuous: data.continuous, deadline: op.deadline,
         checkpoint, catalogVersion: data.catalogVersion ?? catalogVersion, serialize: false, candidateId: data.candidateId,
-        nonce: checkpoint.nonce });
+        nonce: checkpoint.nonce, pairedPrefix });
     }
   }
 }
 function startSearch(data: Extract<Request,{method:'start'}>) {
   const issue = validateInput(data.input, catalog); if (issue) throw new Error(issue);
   const cores = globalThis.navigator?.hardwareConcurrency, memory = (globalThis.navigator as Navigator & { deviceMemory?: number })?.deviceMemory;
-  const count = data.benchmarkDepth ? BENCHMARK_ISLANDS : typeof Worker === 'undefined' ? 1 : chooseIslandCount(cores, memory);
+  const count = data.benchmarkDepth ? BENCHMARK_ISLANDS : data.searchMode==='paired' ? 2 :
+    data.searchMode === 'learned' || typeof Worker === 'undefined' ? 1 : chooseIslandCount(cores, memory);
   const baseNonce = `${Date.now()}:${Math.random()}`;
   operation = makeOperation(data, [], {}, baseNonce, count); sendOperation(operation, data, []);
 }
@@ -232,6 +309,8 @@ function resumeSearch(data: Extract<Request,{method:'resume'|'evaluate'}>) {
   data.checkpoint = constrainCheckpoint(data.input, data.checkpoint, catalog);
   const parallel = data.checkpoint.parallel;
   const checkpoints = parallel?.checkpoints?.length ? parallel.checkpoints : [data.checkpoint];
+  if(data.checkpoint.searchMode==='paired' && (checkpoints.length!==2 ||
+    checkpoints[0]?.searchMode!=='heuristic'||checkpoints[1]?.searchMode!=='v6'))throw new Error('Invalid paired search checkpoint.');
   if (checkpoints.length < 1 || checkpoints.length > MAX_ISLANDS || checkpoints.some(checkpoint => !checkpoint || !Array.isArray(checkpoint.finalists)))
     throw new Error('Saved island checkpoint is invalid; start a new search.');
   let owners = parallel?.owners ?? {};

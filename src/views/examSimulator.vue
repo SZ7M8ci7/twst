@@ -748,7 +748,7 @@
 
 <script setup lang="ts">
 import { yieldToHost } from '@/utils/yieldToHost';
-import { computed, markRaw, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onMounted, ref, toRaw, watch } from 'vue';
 import ExamSearchPanel from '@/components/ExamSearchPanelLoader.vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
@@ -777,7 +777,15 @@ import { clampTotsuCount, isM3Unlocked, isMaxLimitBreak, isTotsuBuddyEnhanced } 
 import { examPresetDefinitions, type ExamPresetDefinition, type ExamSpecialChallengeDefinition, type ExamSpecialChallengeEffect } from '@/utils/examPresets';
 import { buildConstrainedEnemyActionDeck } from '@/utils/enemyActionDeck';
 import { chooseObservedPair, chooseFlexiblePlanPair, remainingContinuousHealing, createPairSpend, type BattleObservation, type FlexiblePlanStep } from '@/domain/examSearch/policy';
-import type { SearchInput, Candidate, PolicyKind, PlanSearchBudget } from '@/domain/examSearch/types';
+import { chooseLearnedHand, handFeatureNames, type HandSpell, type RolloutCorrection } from '@/domain/examSearch/handPolicy';
+import { examUsesSupport } from '@/domain/examSearch/variants';
+import handPolicyV1 from '@/assets/examModels/hand-v1.json';
+import handPolicyV2 from '@/assets/examModels/hand-v2.json';
+import handPolicyV3 from '@/assets/examModels/hand-v3.json';
+import handPolicyV9 from '@/assets/examModels/hand-v9.json';
+import { handController9, workerHandFactory9, type Controller9 } from '@/domain/examSearch/v9Hand';
+import { chooseHandV3, type HandModelV3 } from '@/domain/examSearch/handV3';
+import { basicFinishTurn, type SearchInput, type Candidate, type PolicyKind, type PlanSearchBudget } from '@/domain/examSearch/types';
 import { loadSearchTransfer, INLINE_SEARCH_TRANSFER, loadExamSearch, initializeExamSearchStorage } from '@/storage/examSearchStorage';
 import { snapshotExamConditions, type SharedExamConditions } from '@/utils/sharedExamConditions';
 import { loadExamSimulatorDeckImportState, saveDeckSimulatorImportState } from '@/storage/simulatorStorage';
@@ -1037,7 +1045,6 @@ interface AutoBestPruneBenchmark {
 }
 interface AutoBestWorkerSnapshot {
   favorableEffects?: boolean;
-  forceFinisherTripleCritical?: boolean;
   exam: ExamDefinition;
   enemySlots: EnemySlotDefinition[];
   deck: DeckSlot[];
@@ -1067,7 +1074,6 @@ interface AutoBestWorkerClient {
 
 interface ExamSettingsPayload {
   favorableEffects?: boolean;
-  forceFinisherTripleCritical?: boolean;
   deck: Array<Record<string, any>>;
   turnPlans: TurnPlan[];
   useElementCompatibilityPriority?: boolean;
@@ -1580,7 +1586,6 @@ const turnPlans = ref<TurnPlan[]>(Array.from({ length: 5 }, (_, index) => ({
 const openedTurnPanels = ref<number[]>([0, 1, 2, 3, 4]);
 const simulationMode = ref<SimulationMode>('normal');
 const favorableEffects = ref(false);
-const forceFinisherTripleCritical = ref(false);
 const normalIterations = ref(10000);
 const autoBestIterations = ref(1000);
 const iterations = computed<number>({
@@ -1936,7 +1941,7 @@ watch(() => exam.value.enemyElement, () => {
 watch(exam, markEnemyConditionsTouched, { deep: true });
 watch(enemySlots, markEnemyConditionsTouched, { deep: true });
 watch(
-  [exam, enemySlots, deck, turnPlans, selectedSpecialChallengeIds, favorableEffects, forceFinisherTripleCritical],
+  [exam, enemySlots, deck, turnPlans, selectedSpecialChallengeIds, favorableEffects],
   () => {
     clearResults();
     if (isRunning.value) requestSimulationStop();
@@ -2150,7 +2155,6 @@ function serializeDeckSlotForSettings(slot: DeckSlot) {
 function buildExamSettingsPayload(): ExamSettingsPayload {
   return {
     favorableEffects: favorableEffects.value,
-    forceFinisherTripleCritical: forceFinisherTripleCritical.value,
     deck: deck.value.map(serializeDeckSlotForSettings),
     useElementCompatibilityPriority: allTurnElementCompatibilityPriority.value,
     turnPlans: turnPlans.value.map((turn) => ({
@@ -2209,7 +2213,6 @@ async function applySavedExamSettingsSet(setting: SavedExamSimulatorSettings) {
   const payload = setting.payload as Partial<ExamSettingsPayload> | null;
   if (!payload?.deck && !payload?.turnPlans) return;
   favorableEffects.value = payload.favorableEffects === true;
-  forceFinisherTripleCritical.value = payload.forceFinisherTripleCritical === true;
 
   const characterStore = useCharacterStore();
   deck.value = await Promise.all(Array.from({ length: 5 }, (_, index) => (
@@ -3931,7 +3934,6 @@ async function searchAutoBestSeedParallel(
 async function runAutoBestSimulation(count: number, resultGeneration: number) {
   const snapshotJson = JSON.stringify({
     favorableEffects: favorableEffects.value,
-    forceFinisherTripleCritical: forceFinisherTripleCritical.value,
     exam: exam.value,
     enemySlots: enemySlots.value,
     deck: deck.value,
@@ -4142,11 +4144,10 @@ async function searchAutoBestSeed(
         // sees only the same public observation as the playable policy.
         const checkpoint = result.pendingDecision.checkpoint;
         const used = new Set(currentPath.slice(0, depth).flat());
-        const scorePolicy=trainingPolicy==='effects-score'||trainingPolicy==='effects-duo';
-        const observation = observeResourceBattle(checkpoint.turnIndex, checkpoint.handState.visible,
+        const observation = observePolicyHand(trainingPolicy, checkpoint.turnIndex, checkpoint.handState.visible,
           checkpoint.state, checkpoint.playerHp, checkpoint.enemyHp,
           checkpoint.enemyDeck[checkpoint.turnIndex * 2 + knownEnemySlotIndexForTurn(checkpoint.turnIndex)],
-          checkpoint.stats, trainingPolicy.startsWith('effects'), handMagicIds.value.filter(id => !used.has(id)), scorePolicy, trainingPolicy==='effects-public'||trainingPolicy==='effects-tail'||scorePolicy&&exam.value.kind!=='DEFENCE', trainingPolicy==='effects-tail'||scorePolicy&&exam.value.kind!=='DEFENCE',trainingPolicy==='effects-duo');
+          checkpoint.stats, handMagicIds.value.filter(id => !used.has(id)));
         const ordered: PlayerPair[] = [];
         while (observation.pairs.length) {
           const pair = chooseObservedPair(observation, trainingPolicy)!;
@@ -4256,7 +4257,6 @@ async function runAutoBestWorkerPartition(
 ) {
   if (snapshot) {
     favorableEffects.value = snapshot.favorableEffects === true;
-    forceFinisherTripleCritical.value = snapshot.forceFinisherTripleCritical === true;
     exam.value = markRaw(snapshot.exam);
     appliedExamPreset.value = snapshot.presetMetadata ?? null;
     enemySlots.value = markRaw(snapshot.enemySlots);
@@ -4299,61 +4299,96 @@ let resourceCriticalScoutHits=0;
 let resourceCriticalScoutTargets:number[]=[];
 let resourcePerAttemptProbability = 0.0017;
 let resourcePublicEnemyActions: RuntimeEnemyAction[] = [];
+let resourceForecast: ReturnType<typeof createResourceForecast> | undefined;
+let preparedWorkerPreset: string | undefined;
+let preparedWorkerDeck: string | undefined;
 let resourcePairRuntime:SimulationRuntimeCache|null|undefined;
 let resourcePairSpend:ReturnType<typeof createPairSpend>|undefined;
 let resourceInitialRuntime:SimulationRuntimeCache|null|undefined;
 let resourceInitialState:SimulationState|undefined;
 let resourceInitialStats:SimulationStats|undefined;
-async function prepareResourceCandidate(input: SearchInput, candidate: Candidate) {
+let resourceHandWeights: readonly number[] | null = null;
+let resourceModelKey: keyof typeof handPolicyV1.weights = 'normal/BASIC';
+let resourceSpellData: ReturnType<typeof prepareHandSpells> | undefined;
+let resourceController9: Controller9 | undefined;
+const prepareWorkerHand9=workerHandFactory9();
+function setHandPolicy(weights: readonly number[] | null) {
+  if (weights && (weights.length !== handFeatureNames.length || !weights.every(Number.isFinite))) {
+    throw new Error('Invalid hand policy weights');
+  }
+  resourceHandWeights = weights ? [...weights] : null;
+}
+async function prepareResourceCandidate(input: SearchInput, candidate: Candidate, fastForecast = false) {
+  resourceForecast = undefined;
+  resourceModelKey = `${examUsesSupport(input.preset) ? 'unified' : 'normal'}/${input.preset.kind}`;
   favorableEffects.value = input.favorableEffects === true;
-  forceFinisherTripleCritical.value = input.forceFinisherTripleCritical === true;
   resourcePerAttemptProbability=-Math.expm1(Math.log1p(-(input.desiredProbability??0.05))/(input.attempts??30));
   resourcePreferredPlan = (candidate.preferredPlan ?? []).map(pair => [...pair]);
   resourcePreferredPlanMode = candidate.preferredPlanMode ?? 'turn';
   resourceTrainingPolicy = candidate.policy ?? 'effects';
-  simulationRuntimeCache = null;
+  resourceSpellData = undefined;
+  resourceController9 = undefined;
   resourceInitialRuntime=undefined;resourceInitialState=undefined;resourceInitialStats=undefined;
-  applyExamPreset(input.preset);
-  exam.value.difficulty = input.preset.difficulty ?? 1.5;
-  selectedSpecialChallengeIds.value = [...candidate.challengeIds];
-  const store = useCharacterStore();
-  deck.value = candidate.cards.map(card => {
-    const raw = store.characters.find(c => c.name === card.name);
-    if (!raw) throw new Error(`Unknown card: ${card.name}`);
-    const slot = createEmptyDeckSlot();
-    slot.character = { ...raw };
-    slot.level = card.level;
-    slot.totsu = card.totsu;
-    slot.maxHp = Number(raw.hp);
-    slot.maxAtk = Number(raw.atk);
-    slot.magicLevels = { 1: card.magicLevels[0], 2: card.magicLevels[1], 3: card.magicLevels[2] };
-    slot.buddyLevels = { 1: card.buddyLevels[0], 2: card.buddyLevels[1], 3: card.buddyLevels[2] };
-    for (const m of [1, 2, 3] as MagicSlot[]) {
-      slot.magicAttributes[m] = normalizeElement((raw as any)[`magic${m}atr`]);
-      slot.magicPowers[m] = (raw as any)[`magic${m}pow`] || '単発(弱)';
-      slot.magicHeals[m] = (raw as any)[`magic${m}heal`] || '';
-      slot.magicEffects[m] = (raw as any)[`magic${m}etc`] || '';
+  // An opt-in search host is private to one worker. It has no form controls
+  // which can mutate the preset or individual deck slots between trials.
+  const presetKey = fastForecast ? JSON.stringify(input.preset) : undefined;
+  const deckKey = fastForecast ? JSON.stringify([presetKey, candidate.cards, candidate.challengeIds, input.favorableEffects]) : undefined;
+  // Only the immutable card, challenge and magic metadata may be retained
+  // across policy changes on a private worker. Every new policy receives
+  // fresh state, public observations and a fresh plan.
+  if (!fastForecast || !simulationRuntimeCache || deckKey !== preparedWorkerDeck) {
+    simulationRuntimeCache = null;
+    preparedWorkerDeck = undefined;
+    if (!fastForecast || preparedWorkerPreset !== presetKey) {
+      applyExamPreset(input.preset);
+      preparedWorkerPreset = presetKey;
     }
-    slot.selectedMagicSlots = [...card.selectedMagic];
-    return slot;
-  });
-  deck.value.forEach((_, i) => recalculateDeckStats(i));
-  const scoutTargets=new Set<number>(),characters=new Set(deck.value.map(slot=>slot.character?.chara));
-  for(const [index,slot] of deck.value.entries()) {
-    const raw=slot.character!;
-    for(const buff of parseMagicBuffsFromEtc(raw,{allowM3:true})) {
-      if(buff.buffOption!=='クリティカル'||criticalRatePowerScale[buff.powerOption]>=100
-        ||!slot.selectedMagicSlots.includes(Number(buff.magicOption.slice(1)) as MagicSlot))continue;
-      if(['allySelected','allyAll'].includes(buff.targetType??'self'))deck.value.forEach((_,i)=>scoutTargets.add(i));
-      else if((buff.targetType??'self')==='self')scoutTargets.add(index);
+    exam.value.difficulty = input.preset.difficulty ?? 1.5;
+    selectedSpecialChallengeIds.value = [...candidate.challengeIds];
+    const store = useCharacterStore();
+    const charactersBySlot = fastForecast ? toRaw(store.characters) : store.characters;
+    const slots = candidate.cards.map(card => {
+      const raw = charactersBySlot.find(c => c.name === card.name);
+      if (!raw) throw new Error(`Unknown card: ${card.name}`);
+      const slot = createEmptyDeckSlot();
+      slot.character = { ...raw };
+      slot.level = card.level;
+      slot.totsu = card.totsu;
+      slot.maxHp = Number(raw.hp);
+      slot.maxAtk = Number(raw.atk);
+      slot.magicLevels = { 1: card.magicLevels[0], 2: card.magicLevels[1], 3: card.magicLevels[2] };
+      slot.buddyLevels = { 1: card.buddyLevels[0], 2: card.buddyLevels[1], 3: card.buddyLevels[2] };
+      for (const m of [1, 2, 3] as MagicSlot[]) {
+        slot.magicAttributes[m] = normalizeElement((raw as any)[`magic${m}atr`]);
+        slot.magicPowers[m] = (raw as any)[`magic${m}pow`] || '単発(弱)';
+        slot.magicHeals[m] = (raw as any)[`magic${m}heal`] || '';
+        slot.magicEffects[m] = (raw as any)[`magic${m}etc`] || '';
+      }
+      slot.selectedMagicSlots = [...card.selectedMagic];
+      return slot;
+    });
+    // Replace the array to invalidate all deck-derived computed values. Avoid
+    // deep proxies on the private worker's immutable card and spell records.
+    deck.value = fastForecast ? markRaw(slots) : slots;
+    deck.value.forEach((_, i) => recalculateDeckStats(i));
+    const scoutTargets=new Set<number>(),characters=new Set(deck.value.map(slot=>slot.character?.chara));
+    for(const [index,slot] of deck.value.entries()) {
+      const raw=slot.character!;
+      for(const buff of parseMagicBuffsFromEtc(raw,{allowM3:true})) {
+        if(buff.buffOption!=='クリティカル'||criticalRatePowerScale[buff.powerOption]>=100
+          ||!slot.selectedMagicSlots.includes(Number(buff.magicOption.slice(1)) as MagicSlot))continue;
+        if(['allySelected','allyAll'].includes(buff.targetType??'self'))deck.value.forEach((_,i)=>scoutTargets.add(i));
+        else if((buff.targetType??'self')==='self')scoutTargets.add(index);
+      }
+      for(const buddyIndex of [1,2,3] as const)if(characters.has((raw as any)[`buddy${buddyIndex}c`])
+        &&getBuddyStatusForCharacter(raw,buddyIndex,{totsu:slot.totsu,isActive:true}).includes('クリティカル'))scoutTargets.add(index);
     }
-    for(const buddyIndex of [1,2,3] as const)if(characters.has((raw as any)[`buddy${buddyIndex}c`])
-      &&getBuddyStatusForCharacter(raw,buddyIndex,{totsu:slot.totsu,isActive:true}).includes('クリティカル'))scoutTargets.add(index);
+    resourceCriticalScoutTargets=[...scoutTargets].sort((a,b)=>a-b);
+    // Let reactive derived values invalidate before constructing the per-deck cache.
+    await nextTick();
+    simulationRuntimeCache = createSimulationRuntimeCache();
+    preparedWorkerDeck = deckKey;
   }
-  resourceCriticalScoutTargets=[...scoutTargets].sort((a,b)=>a-b);
-  // Let reactive derived values invalidate before constructing the per-deck cache.
-  await nextTick();
-  simulationRuntimeCache = createSimulationRuntimeCache();
   resourceFlexibleSteps=[];
   if(resourcePreferredPlanMode==='flexible' && exam.value.kind==='BASIC' && resourcePreferredPlan.length<=5) {
     resourceFlexibleSteps=resourcePreferredPlan.map((ids,index)=>({ids,earliestTurn:index===resourcePreferredPlan.length-1?resourcePreferredPlan.length:1,requires:[]}));
@@ -4374,12 +4409,133 @@ async function prepareResourceCandidate(input: SearchInput, candidate: Candidate
   resourcePublicEnemyActions = enemySlots.value.flatMap((slot,slotIndex)=>slot.actions.filter(isEnemyActionEnabled).map((action,actionIndex)=>({
     ...action,slotKey:'resource-unrevealed',slotName:slot.name,slotLabel:`敵${slotIndex+1}`,identity:`resource-public:${slotIndex}:${actionIndex}`,
   } as RuntimeEnemyAction)));
+  if (fastForecast === true && !candidate.policy?.startsWith('learned-hand-v9')) resourceForecast = createResourceForecast();
+  if (candidate.policy?.startsWith('learned-hand-v9')) {
+    const catalog = Object.fromEntries(deck.value.map((slot,i) => [candidate.cards[i].name,slot.character]));
+    resourceController9 = (fastForecast?prepareWorkerHand9:handController9)(input,candidate,catalog,handPolicyV9);
+    resourceController9.guard?.cover?.register(resourcePublicEnemyActions);
+    if(resourceController9.mixed&&resourceController9.continuation)
+      resourceController9.mixed.register(resourcePublicEnemyActions.map(a=>({
+        slotLabel:a.slotLabel,estimatedDamage:a.estimatedDamage,element:effectiveEnemyActionElement(a),
+        fixedOrder:a.fixedOrder,preferFirstDuplicate:a.preferFirstDuplicate,
+      })));
+  }
 }
 
-function runResourceTrial(seedText: string, policy: PolicyKind, keepLog = false) {
-  const plan: PlayerPair[] | undefined = keepLog ? [] : undefined;
+// Summarise only effects already in force before the player chooses. There
+// is no target selection, event RNG, enemy deck or unrevealed player hand
+// in this interface. A continuous effect on an individual enemy is ignored
+// when its target has not yet been announced.
+function publicReaction9(policy: Controller9, known: RuntimeEnemyAction | undefined, state: SimulationState,
+    hp: number, limit: number) {
+  if(!policy.respond || !known) return;
+  const kind=known.effectKind;
+  if(kind!=='damageTakenDown' && kind!=='damageDown' && kind!=='atkDown' && kind!=='heal')return;
+  const key=known.slotKey;
+  const active=!isEnemyFrozen(state,key);
+  const n=known.effectValue||0;
+  return {
+    attack:kind==='atkDown'?(n||20)/100:0,
+    damage:kind==='damageDown'?(n||5)/100:0,
+    guard:kind==='damageTakenDown'&&active?(n||22.5)/100:0,
+    together:known.effectTarget!=='自'&&known.effectTarget!=='相手',
+    attribute:known.effectAttribute,
+    heal:kind==='heal'&&active&&!isEnemyCursed(state,key)?Math.max(0,Math.min(n,limit-hp))/1000:0,
+  };
+}
+
+// The defence planner sees only effects already on the field and the
+// current announced action. Rebuild on every decision, including replay.
+function publicDefence9(policy: Controller9, state: SimulationState, turn: number, known?: RuntimeEnemyAction) {
+  if(policy.continuation){
+    policy.publicFree=0;
+    if(turn<=policy.b.field.freeze)for(let i=0;i<5;i++)
+      if(!isPlayerFrozen(state,i))policy.publicFree|=1<<i;
+  }
+  if(policy.mixed?.reserve)policy.mixed.observe(turn,known?.slotLabel??'',known?.estimatedDamage??0);
+  const guard=policy.guard??policy.mixed;
+  const cover=policy.guard?.cover;
+  if(cover)cover.power=0;
+  const incoming=known?.estimatedDamage;
+  if(!guard) return incoming;
+  const own=policy.b.active;
+  const element=known?effectiveEnemyActionElement(known):'無';
+  guard.cleared=0;
+  guard.remainingHeal=0;
+  for(let i=0;i<5;i++){
+    const x=own[i];
+    const cleaned=(x.burn>0&&turn<=4&&!state.burns.some(e=>e.cardIndex===i&&e.turns>0)) ||
+      (turn<=x.freeze&&!isPlayerFrozen(state,i)) || (turn<=x.curse&&!isPlayerCursed(state,i));
+    if(cleaned)guard.cleared|=1<<i;
+    const shield=sumDamageTakenDownRatesForCard(state.playerDamageTakenDowns,i,element);
+    const risk=sumDamageTakenDownRatesForCard(state.playerDamageTakenUps,i,element);
+    const evade=Math.min(100,sumRatesForCard(state.playerEvasions,i));
+    guard.incomingRate[i]=Math.max(0,1+(risk-shield)/100)*(1-evade/100);
+    if(cover){
+      cover.armor[i]=shield/100;
+      cover.vulnerable[i]=risk/100;
+      cover.evasion[i]=evade/100;
+    }
+  }
+  if(turn===5||policy.mixed)for(const e of state.playerContinueHeals){
+    if(e.turns>0&&!isPlayerCursed(state,e.cardIndex))guard.remainingHeal+=own[e.cardIndex].baseHp*e.rate;
+  }
+  if(!known||!incoming)return incoming;
+  const key=known.slotKey;
+  const attack=sumRatesForEnemy(state.enemyAttackUps,key)-sumRatesForEnemy(state.enemyAttackDowns,key);
+  const damage=sumDamageRatesForElementAndEnemy(state.enemyDamageUps,element,key)
+    -sumDamageRatesForElementAndEnemy(state.enemyDamageDowns,element,key);
+  const active=!isEnemyFrozen(state,key);
+  // The preset's observed damage already includes this action's own
+  // boost. Start with the same recovered base as the combat engine.
+  const atkUp=active?observedEnemyAtkBuffRate(known):0;
+  const dmgUp=active?observedEnemyDamageBuffRate(known):0;
+  const meta=getEnemyActionRuntimeMeta(known);
+  if(cover){
+    cover.observe(turn,known.slotLabel,incoming);
+    cover.power=meta.baseAtk*meta.rengekiMultiplier/1000;
+    cover.attack=1+(attack+atkUp)/100;
+    cover.coefficient=meta.magicRatio+(damage+dmgUp)/100;
+    cover.activeAttack=(attack+atkUp)/100;
+    cover.activeDamage=(damage+dmgUp)/100;
+  }
+  return calculateEnemyEqualDamage(known,meta.baseAtk,attack+atkUp,damage+dmgUp);
+}
+
+function publicSpellRates9(policy: Controller9, state: SimulationState, used: Set<string>, opening: boolean): Float64Array | undefined {
+  if (opening && policy.reuse) {
+    // Initial buddy and challenge effects are fixed for this candidate.
+    // Later actions write into a different, reusable status array.
+    if (policy.openingRates === undefined)
+      policy.openingRates=publicSpellRates9(policy,state,used,false)?.slice()??null;
+    return policy.openingRates??undefined;
+  }
+  const rates=policy.rates;
+  if (!state.playerBuffs.length && !state.playerDamageDowns.length && !state.playerAttackDowns.length &&
+      !state.enemyDamageReductions.length && !state.enemyDamageTakenUps.length && !state.enemyDamageNulls.length) return;
+  for (let i=0;i<10;i++) {
+    const id=policy.b.ids[i];
+    if (used.has(id)) continue;
+    const index=i>>1,slot=policy.b.spells[i].x.m,attribute=policy.b.spells[i].x.attr;
+    const base=calculatePlayerDamageBaseFromState(state,id,index,slot,'無',0,false);
+    if(!base) return;
+    const at=i*7;
+    rates[at]=(base.runtimeAtk+base.buddyAtk+base.atkBuffTotal)/1000;
+    rates[at+1]=base.dmgBuffTotal;
+    rates[at+2]=base.criticalChance;
+    rates[at+3]=base.runtimeAtk*base.attackDownRate/100000;
+    rates[at+4]=sumDamageDownRatesForCard(state.playerDamageDowns,index,attribute)/100;
+    rates[at+5]=(sumDamageRatesForElementAndEnemy(state.enemyDamageReductions,attribute,'')
+      -sumDamageRatesForElementAndEnemy(state.enemyDamageTakenUps,attribute,''))/100;
+    rates[at+6]=Number(hasEnemyDamageNull(state,attribute,''));
+  }
+  return rates;
+}
+
+function runResourceTrial(seedText: string, policy: PolicyKind, keepLog = false, recordPlan = false) {
+  const plan: PlayerPair[] | undefined = keepLog || recordPlan ? [] : undefined;
   const result = runOneSimulation(createRng(seedText), keepLog, { resourcePolicy: policy, recordPairs: plan });
-  return { score: result.score, retired: result.retired, finishTurn: result.finishTurn, fitness: resourceTrialFitness(result), log: result.log, plan };
+  return { score: result.score, retired: result.retired, finishTurn: result.finishTurn, enemyDefeated: result.enemyRemainHp <= 0, fitness: resourceTrialFitness(result), log: result.log, plan };
 }
 
 function scoutResourceCritical(seedText:string,policy:PolicyKind,cardIndex:number,idealHand=false,magic?:MagicSlot) {
@@ -4389,7 +4545,7 @@ function scoutResourceCritical(seedText:string,policy:PolicyKind,cardIndex:numbe
   resourceCriticalScoutCard=cardIndex;resourceCriticalScoutMagic=magic;resourceCriticalScoutHits=0;resourceIdealHandTraining=idealHand;
   try {
     const result=runOneSimulation(createRng(seedText),false,{resourcePolicy:policy,recordPairs:plan});
-    return {score:result.score,retired:result.retired,finishTurn:result.finishTurn,fitness:resourceTrialFitness(result),plan,forcedHits:resourceCriticalScoutHits};
+    return {score:result.score,retired:result.retired,finishTurn:result.finishTurn,enemyDefeated:result.enemyRemainHp<=0,fitness:resourceTrialFitness(result),plan,forcedHits:resourceCriticalScoutHits};
   } finally {resourceCriticalScoutCard=previous;resourceCriticalScoutMagic=previousMagic;resourceCriticalScoutHits=previousHits;resourceIdealHandTraining=previousIdealHand;}
 }
 
@@ -4397,7 +4553,7 @@ function resourceCriticalTargets(){return [...resourceCriticalScoutTargets];}
 
 function replayResourceTrial(seedText: string, plan: PlayerPair[], keepLog = false) {
   const result = runOneSimulation(createRng(seedText), keepLog, { forcedPairs: plan });
-  return { score: result.score, retired: result.retired, finishTurn: result.finishTurn, fitness: resourceTrialFitness(result), log: result.log, plan };
+  return { score: result.score, retired: result.retired, finishTurn: result.finishTurn, enemyDefeated: result.enemyRemainHp <= 0, fitness: resourceTrialFitness(result), log: result.log, plan };
 }
 
 function resourceTrialFitness(result: SimulationStats) {
@@ -4442,9 +4598,180 @@ function runResourceImportanceTrial(seedText:string,policy:PolicyKind) {
   }
 }
 
+// Static spell descriptors depend on the prepared team, never on a trial or its draw.
+function prepareHandSpells() {
+  const ids = handMagicIds.value.filter(id => magicById(id));
+  const spells = new Map(ids.map((id,i) => {
+    const parsed = parseMagicId(id)!, magic = magicById(id)!;
+    const {deckIndex,magicSlot} = parsed;
+    let partners = 0;
+    ids.forEach((other,j) => { if (isDuoActiveForPair(id,other) && id!==other) partners |= 1<<j; });
+    const meta = getPlayerMagicRuntimeMeta(id,deckIndex,magicSlot,!!partners)!;
+    const potency = (meta.runtimeAtk+meta.buddyAtk)*meta.magicRatio*meta.rengekiMultiplier*meta.attributeAdjust;
+    const buffs = getAutomaticMagicBuffs(deckIndex,magicSlot), debuffs = getAutomaticOpponentDebuffs(deckIndex,magicSlot);
+    const effectWeight = (b:ParsedBuff) => Math.min(3,b.durationTurns || 1) * (b.targetType==='allyAll' || b.targetType==='opponentAll' ? 1.5 : 1);
+    const setup = buffs.filter(isAttackScoreBuff).reduce((sum,b)=>sum+effectWeight(b)/2,0);
+    const shield = buffs.filter(b=>isPlayerDamageTakenDownBuff(b)||b.buffOption==='回避'||b.buffOption==='ガッツ')
+      .reduce((sum,b)=>sum+effectWeight(b)/2,0);
+    const mitigation = debuffs.filter(b=>['ATKDOWN','ダメージDOWN','暗闇'].includes(b.buffOption)).length;
+    const utility = debuffs.length + buffs.filter(b=>/解除|無効/.test(b.buffOption)).length;
+    const regeneration = getContinueHealPlans(id,id,parsed).reduce((sum,plan)=>
+      sum+plan.targets.reduce((amount,target)=>amount+deckCardHp(target)*plan.rate,0),0);
+    return [id,{id,deckIndex,magicSlot,element:magic.element,mask:1<<i,partners,hits:magicHitCount(magic.power),
+      setup,shield:shield+mitigation*.5,utility,regeneration,potency}] as const;
+  }));
+  const fixed = new Map<number,RuntimeEnemyAction>();
+  for (const a of resourcePublicEnemyActions) {
+    if (a.fixedOrder && resourcePublicEnemyActions.filter(b=>b.fixedOrder===a.fixedOrder).length===1) fixed.set(a.fixedOrder,a);
+  }
+  return {spells,fixed};
+}
+
+function learnedResourcePair(weights:readonly number[], turn:number, visible:string[], used:Set<string>,
+  state:SimulationState, playerHp:number, maxHp:number, enemyHp:number, enemyMaxHp:number, known:RuntimeEnemyAction|undefined,
+  correction?: RolloutCorrection, policyV3?: HandModelV3) {
+  const data = resourceSpellData ??= prepareHandSpells();
+  const knownSlot = knownEnemySlotIndexForTurn(turn);
+  const targets = [0,1].map(i=>i===knownSlot?known:data.fixed.get(2*turn+i+1));
+  const elements = targets.map(t=>t?effectiveEnemyActionElement(t):exam.value.enemyElement==='全'?'無':exam.value.enemyElement);
+  let peakPotency = 0, unusedMask = 0;
+  for (const spell of data.spells.values()) if (!used.has(spell.id)) {
+    unusedMask |= spell.mask;
+    peakPotency = Math.max(peakPotency,spell.potency);
+  }
+  const legal: HandSpell[] = [];
+  for (const id of visible) {
+    const s = data.spells.get(id);
+    if (!s) continue;
+    const normal:[number,number]=[0,0], duo:[number,number]=[0,0], advantage:[number,number]=[0,0], protection:[number,number]=[0,0];
+    const frozen = isPlayerFrozen(state,s.deckIndex);
+    const blind = isPlayerImmune(state,s.deckIndex,'blind') ? 0 : sumRatesForCard(state.playerBlinds,s.deckIndex)/100;
+    for (let i=0;i<2;i++) {
+      const target = elements[i], key = targets[i]?.slotKey ?? 'resource-unrevealed';
+      advantage[i] = (playerAttributeMultiplier(s.element,target)-1)*2;
+      const blocked = hasEnemyDamageNull(state,s.element,key);
+      const reduction = sumDamageDownRatesForCard(state.playerDamageDowns,s.deckIndex,s.element)
+        +sumDamageRatesForElementAndEnemy(state.enemyDamageReductions,s.element,key)
+        -sumDamageRatesForElementAndEnemy(state.enemyDamageTakenUps,s.element,key);
+      const amount = (asDuo:boolean) => {
+        if (blocked) return 0;
+        const base = calculatePlayerDamageBaseFromState(state,id,s.deckIndex,s.magicSlot,target,reduction,asDuo);
+        return (base?.damage??0)*(1+(base?.criticalChance??0)*(CRITICAL_DAMAGE_MULTIPLIER-1))*(1-Math.min(1,blind));
+      };
+      normal[i] = amount(false);
+      duo[i] = s.partners ? amount(true) : normal[i];
+      const incoming = (targets[i]?.estimatedDamage ?? 8000)/8000;
+      protection[i] = (1-playerAttributeMultiplier(target,s.element))*incoming +
+        (frozen?0:s.shield) + sumRatesForCard(state.playerEvasions,s.deckIndex)/100;
+    }
+    legal.push({...s,normal,duo,advantage,protection,heal:calculatePlayerHeal(id,state),
+      regeneration:isPlayerCursed(state,s.deckIndex)?0:s.regeneration,setup:frozen?0:s.setup,utility:frozen?0:s.utility});
+  }
+  const observation={visible:legal,announced:known?.identity,unusedMask,turn:turn+1,playerHp,maxHp,enemyHp,enemyMaxHp,peakPotency};
+  return policyV3 ? chooseHandV3(observation,policyV3) : chooseLearnedHand(observation,weights,correction);
+}
+
+type OpeningPairScores = Map<string, BattleObservation['pairs'][number]>;
+
+// Per prepared candidate, opt-in worker path only. Neither the interactive
+// simulator nor the default search host enables these policy shortcuts.
+function createResourceForecast() {
+  const opening = new Map<string, OpeningPairScores>();
+  // In ATTACK, the DUO policy compares predicted damage and opportunity cost
+  // until a kill is possible. Share just that damage calculation for identical
+  // public effects and announced attacks. Never cache the score or a decision.
+  const attacks = new Map<string, Map<string, Pick<BattleObservation['pairs'][number], 'damage'|'firstDamage'|'duo'>>>();
+  const incoming = new Map<RuntimeEnemyAction | undefined, ReturnType<typeof createIncomingForecast>>();
+  return {
+    attackPairs(state: SimulationState, turn: number, known?: RuntimeEnemyAction) {
+      const key = JSON.stringify([turn,known?.identity,state.playerAttackDowns,state.playerDamageDowns,state.playerBuffs,
+        state.playerFreezes,state.playerImmunities,state.enemyFreezes,state.enemyDamageNulls,state.enemyDamageReductions,
+        state.enemyDamageTakenUps]);
+      let pairs = attacks.get(key);
+      if (!pairs && attacks.size < 288) attacks.set(key,pairs = new Map());
+      return pairs;
+    },
+    openingPairs(policy: PolicyKind, known: RuntimeEnemyAction | undefined) {
+      // Before any move all ten spells are unused and starting effects are
+      // deterministic. Other visible spells affect enumeration and tie order,
+      // but not the estimated value of a particular ordered pair.
+      const key = `${policy}:${known?.identity ?? ''}`;
+      let values = opening.get(key);
+      if (!values) opening.set(key, values = new Map());
+      return values;
+    },
+    projectIncoming(known: RuntimeEnemyAction | undefined, id: string, state: SimulationState, projected: SimulationStats) {
+      let forecast = incoming.get(known);
+      if (!forecast) {
+        forecast = createIncomingForecast(known ? [known] : resourcePublicEnemyActions);
+        incoming.set(known, forecast);
+      }
+      forecast(id, state, projected);
+    },
+  };
+}
+
+// The DEFENCE policy consumes only equalDamage and defenceCompatibility from
+// calculateEnemyDamage. The actual turn still goes through the full engine.
+// Keep the same arithmetic and sum in action order, including repeated elements.
+function createIncomingForecast(actions: RuntimeEnemyAction[]) {
+  // Each list contains either one announced action or public alternatives
+  // that all use the same "resource-unrevealed" slot.
+  const slotKey = actions[0]?.slotKey ?? 'resource-unrevealed';
+  const rows = actions.map(action => ({
+    element: effectiveEnemyActionElement(action), ...getEnemyActionRuntimeMeta(action),
+  }));
+  return (id: string, state: SimulationState, projected: SimulationStats) => {
+    const { deckIndex } = parseMagicId(id)!;
+    const defender = magicById(id)?.element ?? '無';
+    const atkRate = sumRatesForEnemy(state.enemyAttackUps, slotKey) - sumRatesForEnemy(state.enemyAttackDowns, slotKey);
+    const evade = effectProbability(sumRatesForCard(state.playerEvasions, deckIndex) / 100, true);
+    const blind = effectProbability(sumRatesForEnemy(state.enemyBlinds, slotKey) / 100, true);
+    const critical = effectProbability(sumRatesForEnemy(state.enemyCriticals, slotKey) / 100, false);
+    let incoming = 0, advantageDamage = 0, disadvantageDamage = 0, damageRate = 0;
+    let previous: ActionElement | undefined, compatibility: ScoreCompatibility = 'equal';
+    for (const row of rows) {
+      if (row.element !== previous) {
+        previous = row.element;
+        compatibility = getCompatibility(defender, row.element);
+        damageRate = sumDamageRatesForElementAndEnemy(state.enemyDamageUps, row.element, slotKey)
+          - sumDamageRatesForElementAndEnemy(state.enemyDamageDowns, row.element, slotKey)
+          - sumDamageTakenDownRatesForCard(state.playerDamageTakenDowns, deckIndex, row.element)
+          + sumDamageTakenDownRatesForCard(state.playerDamageTakenUps, deckIndex, row.element);
+      }
+      const equalDamage = Math.max(0, row.baseAtk) * Math.max(0, 1 + atkRate / 100)
+        * Math.max(0, row.magicRatio + damageRate / 100) * row.rengekiMultiplier;
+      const amount = equalDamage * (compatibility === 'advantage' ? 0.5 : compatibility === 'disadvantage' ? 1.5 : 1)
+        * (1 - evade) * (1 - blind) * (1 + critical * (CRITICAL_DAMAGE_MULTIPLIER - 1)) / rows.length;
+      incoming += amount;
+      if (compatibility === 'advantage') advantageDamage += amount;
+      if (compatibility === 'disadvantage') disadvantageDamage += amount;
+    }
+    projected.playerRemainHp -= incoming;
+    projected.advantageDamaged += advantageDamage;
+    projected.disadvantageDamaged += disadvantageDamage;
+  };
+}
+
+function observePolicyHand(policy: PolicyKind, turnIndex: number, visible: string[], state: SimulationState,
+  playerHp: number, enemyHp: number, knownEnemy: RuntimeEnemyAction | undefined, stats: SimulationStats, unusedMagic: string[],
+  opening = false) {
+  const finish = basicFinishTurn(policy);
+  const scoreAware = finish !== undefined || policy === 'effects-score' || policy === 'effects-duo';
+  const tailAware = policy === 'effects-tail' || (scoreAware && exam.value.kind !== 'DEFENCE');
+  return observeResourceBattle(turnIndex, visible, state, playerHp, enemyHp, knownEnemy, stats,
+    policy.startsWith('effects'), unusedMagic, scoreAware, policy === 'effects-public' || tailAware,
+    tailAware, policy === 'effects-duo', finish, resourceForecast ? policy : undefined,
+    opening ? resourceForecast?.openingPairs(policy, knownEnemy) : undefined);
+}
+
 function observeResourceBattle(turnIndex: number, visible: string[], state: SimulationState,
-  playerHp: number, enemyHp: number, knownEnemy: RuntimeEnemyAction | undefined, stats: SimulationStats, effectAware: boolean, unusedMagic: string[], scoreAware=false, publicForecast=false, tailAware=false,duoAware=false): BattleObservation {
-  const fixedCriticalFinish = forceFinisherTripleCritical.value && exam.value.kind === 'BASIC';
+  playerHp: number, enemyHp: number, knownEnemy: RuntimeEnemyAction | undefined, stats: SimulationStats, effectAware: boolean, unusedMagic: string[], scoreAware=false, publicForecast=false, tailAware=false,duoAware=false, targetFinishTurn=4,
+  fastPolicy?: PolicyKind, openingPairs?: OpeningPairScores): BattleObservation {
+  // chooseObservedPair replaces the heuristic utility and defense values for
+  // these policies, and neither reserves a finisher in this exam type.
+  const skipHeuristics = (fastPolicy === 'effects-score' && exam.value.kind === 'DEFENCE')
+    || (fastPolicy === 'effects-duo' && exam.value.kind === 'ATTACK');
   let futureSpend:((pair:PlayerPair)=>number)|undefined;
   if(duoAware&&exam.value.kind!=='DEFENCE'){
     if(resourcePairRuntime!==simulationRuntimeCache||!resourcePairSpend){
@@ -4473,7 +4800,7 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
   });
   const publicTargets = publicEnemyAt.map(action=>action??{slotKey:'resource-unrevealed'} as RuntimeEnemyAction);
   // Only this public enemy slot is available to the policy, never the enemy deck.
-  const finisher = unusedMagic.reduce((best, id) => {
+  const finisher = skipHeuristics ? '' : unusedMagic.reduce((best, id) => {
     const magic = magicById(id), current = magicById(best);
     const strength = (m: any, magicId: string) => {
       if (!m) return 0;
@@ -4482,12 +4809,23 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
       const duo = unusedMagic.some(other => isDuoActiveForPair(magicId, other));
       const target = exam.value.enemyElement === '全' ? '無' : exam.value.enemyElement;
       const base=calculatePlayerDamageBaseFromState(state, magicId, parsed.deckIndex, parsed.magicSlot, target, 0, duo);
-      return (base?.damage??0)*(fixedCriticalFinish && (duo?3:magicHitCount(m.power)) === 3 && (base?.criticalChance??0)>0 ? CRITICAL_DAMAGE_MULTIPLIER : tailAware?criticalTailMultiplier(base?.criticalChance??0,duo?3:magicHitCount(m.power),resourcePerAttemptProbability,CRITICAL_DAMAGE_MULTIPLIER):1);
+      return (base?.damage??0)*(tailAware?criticalTailMultiplier(base?.criticalChance??0,duo?3:magicHitCount(m.power),resourcePerAttemptProbability,CRITICAL_DAMAGE_MULTIPLIER):1);
     };
     return strength(magic, id) > strength(current, best) ? id : best;
   }, '');
-  const finisherPartners = unusedMagic.filter(id => isDuoActiveForPair(finisher, id));
+  const finisherPartners = skipHeuristics ? [] : unusedMagic.filter(id => isDuoActiveForPair(finisher, id));
+  const attackPairs = !openingPairs && fastPolicy === 'effects-duo' && exam.value.kind === 'ATTACK'
+    && visible.length >= 4 ? resourceForecast?.attackPairs(state,turnIndex,knownEnemy) : undefined;
   const pairs = enumerateVisiblePlayerPairs(visible).map(ids => {
+    const pairKey = openingPairs || attackPairs ? ids[0] + '|' + ids[1] : '';
+    const cached = openingPairs?.get(pairKey);
+    if (cached) return cached;
+    const hit = attackPairs?.get(pairKey);
+    // HP, score bonuses and the set of unused spells vary from battle to
+    // battle. Recalculate the complete projection for every potential KO.
+    if (hit && hit.damage < enemyHp && hit.firstDamage < enemyHp)
+      return { ids, damage:hit.damage, firstDamage:hit.firstDamage, duo:hit.duo, futureDamageSpent:futureSpend?.(ids),
+        heal:0, utility:0, defense:0, finisherUsed:false };
     // Evaluate the chosen cards' public effects before estimating their attacks.
     // In particular, an immunity can enable the paired heal, and an ATK buff can
     // make a finisher lethal. Branch state uses the same copy-on-write as DFS.
@@ -4533,17 +4871,13 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
         - (effectAware ? sumDamageRatesForElementAndEnemy(predicted.enemyDamageTakenUps, magic.element, targetKey) : 0);
       const base = calculatePlayerDamageBaseFromState(predicted, id, parsed.deckIndex, parsed.magicSlot, target, reduction, activeDuo);
       // damage already includes the full multi-hit multiplier in the shared engine.
-      let d = hasEnemyDamageNull(predicted, magic.element, targetKey) ? 0 : (base?.damage ?? 0)
+      const d = hasEnemyDamageNull(predicted, magic.element, targetKey) ? 0 : (base?.damage ?? 0)
         * (tailAware?criticalTailMultiplier(base?.criticalChance??0,activeDuo?3:magicHitCount(magic.power),resourcePerAttemptProbability,CRITICAL_DAMAGE_MULTIPLIER)
           :effectAware ? 1 + (base?.criticalChance ?? 0) * (CRITICAL_DAMAGE_MULTIPLIER - 1) : 1);
-      const tripleDamage = 3 * floorAttackDamage((base?.damage ?? 0) * CRITICAL_DAMAGE_MULTIPLIER / 3);
-      if (fixedCriticalFinish && (activeDuo?3:magicHitCount(magic.power)) === 3
-        && (base?.criticalChance ?? 0) > 0 && tripleDamage >= enemyHp - damage
-        && !hasEnemyDamageNull(predicted, magic.element, targetKey)
-        && !predicted.enemyGuts.some(entry => entry.turns > 0 && entry.count > 0 && timedRateAppliesToEnemy(entry, targetKey))) d = tripleDamage;
       damage += d;
       if (index === 0) firstDamage = d;
       duo += Number(activeDuo && parsed.magicSlot === 2);
+      if (skipHeuristics) return;
       const slot = deck.value[parsed.deckIndex];
       const effects = effectAware ? getPlayerEffectPlans(id, ids[1 - index], parsed).map(plan => plan.buff.buffOption).join(' ')
         : slot.magicEffects[parsed.magicSlot];
@@ -4561,8 +4895,8 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
       } else if (index === knownIndex && knownEnemy) defense += getCompatibility(magic.element, target) === 'advantage' ? 1 : 0;
     });
     let setup = 0;
-    if (effectAware && exam.value.kind === 'BASIC' && turnIndex < 3) {
-      const duration = 4-turnIndex;
+    if (effectAware && exam.value.kind === 'BASIC' && turnIndex + 1 < targetFinishTurn) {
+      const duration = targetFinishTurn - turnIndex;
       const before = cloneSimulationState(state), after = cloneSimulationState(predicted);
       before.playerBuffs = state.playerBuffs.filter(b=>b.turns>=duration);
       after.playerBuffs = predicted.playerBuffs.filter(b=>b.turns>=duration);
@@ -4576,7 +4910,7 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
         const damage=(s:SimulationState)=>{
           const base=calculatePlayerDamageBaseFromState(s,id,parsed.deckIndex,parsed.magicSlot,target,0,duo);
           const magic=magicById(id)!;
-          const critical=fixedCriticalFinish && (duo?3:magicHitCount(magic.power)) === 3 && (base?.criticalChance??0)>0 ? CRITICAL_DAMAGE_MULTIPLIER : tailAware?criticalTailMultiplier(base?.criticalChance??0,duo?3:magicHitCount(magic.power),resourcePerAttemptProbability,CRITICAL_DAMAGE_MULTIPLIER)
+          const critical=tailAware?criticalTailMultiplier(base?.criticalChance??0,duo?3:magicHitCount(magic.power),resourcePerAttemptProbability,CRITICAL_DAMAGE_MULTIPLIER)
             :1+(base?.criticalChance??0)*(CRITICAL_DAMAGE_MULTIPLIER-1);
           return (base?.damage??0)*critical;
         };
@@ -4612,6 +4946,10 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
       const firstKill=firstDamage>=enemyHp,secondKill=!firstKill&&damage>=enemyHp,playerFirst=isPlayerFirstTurn(turnIndex);
       for(const [index,id] of ids.entries()) {
         if(firstKill&&(playerFirst||index===1)||secondKill&&playerFirst&&index===1)continue;
+        if (resourceForecast) {
+          resourceForecast.projectIncoming(index === knownIndex ? knownEnemy : undefined, id, forecastState, projected);
+          continue;
+        }
         const actions=index===knownIndex&&knownEnemy?[knownEnemy]:resourcePublicEnemyActions;
         let incoming=0,advantageDamage=0,disadvantageDamage=0;
         for(const action of actions) {
@@ -4640,12 +4978,15 @@ function observeResourceBattle(turnIndex: number, visible: string[], state: Simu
       projectedScore=projected.playerRemainHp<=0?-100000:calculateScore(projected);
     }
     const spendsLastPartner = finisherPartners.length > 0 && finisherPartners.every(id => ids.includes(id));
-    return { ids, damage, firstDamage, duo, heal, utility, defense, setup, projectedScore, futureDamageSpent:futureSpend?.(ids), finisherUsed: ids.includes(finisher) || spendsLastPartner };
+    const pair = { ids, damage, firstDamage, duo, heal, utility, defense, setup, projectedScore, futureDamageSpent:futureSpend?.(ids), finisherUsed: ids.includes(finisher) || spendsLastPartner };
+    if (attackPairs && !hit) attackPairs.set(pairKey, {damage,firstDamage,duo});
+    openingPairs?.set(pairKey, pair);
+    return pair;
   });
   return { turn: turnIndex + 1, kind: exam.value.kind, playerHp, enemyHp, maxHp: totalDeckHp.value, pairs };
 }
 
-defineExpose({ runAutoBestWorkerPartition, requestAutoBestWorkerStop, prepareResourceCandidate, runResourceTrial, runResourceImportanceTrial, scoutResourceCritical, resourceCriticalTargets, replayResourceTrial, learnResourcePlan, learnResourceCriticalPlan });
+defineExpose({ runAutoBestWorkerPartition, requestAutoBestWorkerStop, prepareResourceCandidate, setHandPolicy, runResourceTrial, runResourceImportanceTrial, scoutResourceCritical, resourceCriticalTargets, replayResourceTrial, learnResourcePlan, learnResourceCriticalPlan });
 
 function requestSimulationStop() {
   stopRequested.value = true;
@@ -4670,6 +5011,10 @@ function clearResults() {
 
 function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: SimulationRunOptions = {}): SimulationStats {
   const resourcePolicy = options.resourcePolicy;
+  const rollout = resourcePolicy === 'learned-hand-v2' && !resourceHandWeights ? handPolicyV2.models[resourceModelKey] : undefined;
+  const policyV3 = resourcePolicy === 'learned-hand-v3' && !resourceHandWeights
+    ? (handPolicyV3.models as Record<string,HandModelV3>)[resourceModelKey] : undefined;
+  const handWeights = resourceHandWeights ?? policyV3?.turns[0] ?? rollout?.prior ?? (resourcePolicy === 'learned-hand-v1' ? handPolicyV1.weights[resourceModelKey] : null);
   const resumed = options.checkpoint;
   const runtimeCache = simulationRuntimeCache;
   const turnLimit = runtimeCache?.turnLimit ?? maxTurnCount.value;
@@ -4677,7 +5022,13 @@ function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: Simulatio
   const examKind = runtimeCache?.examKind ?? exam.value.kind;
   const enemyDeck = resumed?.enemyDeck ?? buildEnemyActionDeck(rng, turnLimit * 2);
   let handState = resumed ? resumed.handState : createHandCycle(rng);
-  const state: SimulationState = resumed ? cloneSimulationState(resumed.state) : {
+  // Deck preparation invalidates resourceInitialState. Its copy-on-write
+  // arrays contain only deterministic buddy and challenge effects, with no
+  // draws. Logged replays still execute the original initialisation.
+  const initial = !resumed && !keepLog && resourcePolicy && preparedWorkerPreset !== undefined
+    && runtimeCache && resourceInitialRuntime === runtimeCache
+    ? resourceInitialState : undefined;
+  const state: SimulationState = resumed ? cloneSimulationState(resumed.state) : initial ? cloneSimulationState(initial) : {
     playerAttackDowns: [],
     playerDamageDowns: [],
     playerEvasions: [],
@@ -4749,7 +5100,7 @@ function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: Simulatio
   let playerHp = resumed?.playerHp ?? playerMaxHp;
   let enemyHp = resumed?.enemyHp ?? initialEnemyHp;
   const enemyMaxHp = resumed?.enemyMaxHp ?? initialEnemyHp;
-  if (!resumed) {
+  if (!resumed && !initial) {
     activateInitialBuddyEffects(state);
     if (stats.log) pushLog(stats, () => `開始: 自分HP ${formatNumber(playerHp)} / 敵HP ${formatNumber(enemyHp)} / ${exam.value.kind}`);
     activateInitialSpecialChallenges(state, stats);
@@ -4788,14 +5139,41 @@ function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: Simulatio
       selected = resumed && options.checkpoint && options.autoBestMode
         ? forcedPair
         : (isValidVisiblePlayerPair(forcedPair, handState.visible) ? forcedPair : null);
+    } else if (resourceController9 && resourcePolicy?.startsWith('learned-hand-v9') && !resourceHandWeights) {
+      const known = enemyDeck[turnIndex * 2 + knownEnemySlotIndexForTurn(turnIndex)];
+      // Follow an earned opening only while both spells are visible.
+      // Flexible plans preserve any ordering required by a lasting buff.
+      if (resourcePolicy==='learned-hand-v9-aim' && resourcePreferredPlan.length) {
+        if (resourcePreferredPlanMode==='flexible' && resourceFlexibleSteps.length)
+          selected = chooseFlexiblePlanPair(turnIndex+1,handState.visible,resourceUsedMagic,resourceFlexibleSteps);
+        else if (resourcePreferredPlanMode==='turn' && turnIndex<3 && !resourceController9.history) {
+          const pair=resourcePreferredPlan[turnIndex];
+          if(pair && isValidVisiblePlayerPair(pair, handState.visible))selected=pair;
+        }
+      }
+      if (selected && !turnIndex) resourceController9.history?.start(1);
+      selected ??= resourceController9.choose({
+        visible: handState.visible, used: resourceUsedMagic, turn: turnIndex + 1,
+        hp: playerHp, maxHp: playerMaxHp, enemyHp,
+        merit: stats.duo * 3 + stats.advantage * 2 + stats.equal * .5 - stats.disadvantage,
+        opening: !resumed && turnIndex===0 && resourceController9.reuse ? known?.identity : undefined,
+        rates: publicSpellRates9(resourceController9,state,resourceUsedMagic,!resumed && turnIndex===0),
+        dealt: stats.playerDamage, reaction: publicReaction9(resourceController9,known,state,enemyHp,enemyMaxHp),
+        knownElement: known ? effectiveEnemyActionElement(known) : undefined,
+        incoming: publicDefence9(resourceController9,state,turnIndex+1,known),
+      });
+    } else if (resourcePolicy && handWeights) {
+      // A learned policy is a complete replacement for authored hand priorities.
+      // Forced actions used by explicit replay still take precedence above.
+      selected = learnedResourcePair(handWeights,turnIndex,handState.visible,resourceUsedMagic,
+        state,playerHp,playerMaxHp,enemyHp,enemyMaxHp,enemyDeck[2*turnIndex+knownEnemySlotIndexForTurn(turnIndex)],rollout,policyV3);
     } else if (resourcePolicy) {
-      const scorePolicy=resourcePolicy==='effects-score'||resourcePolicy==='effects-duo';
       const preferred = resourcePreferredPlan[turnIndex];
       selected = resourcePreferredPlanMode==='flexible'?chooseFlexiblePlanPair(turnIndex+1,handState.visible,resourceUsedMagic,resourceFlexibleSteps)
         :resourcePreferredPlanMode === 'turn' && preferred && isValidVisiblePlayerPair(preferred, handState.visible) ? preferred:null;
-      selected ??= chooseObservedPair(observeResourceBattle(turnIndex, handState.visible, state, playerHp, enemyHp,
-        enemyDeck[turnIndex * 2 + knownEnemySlotIndexForTurn(turnIndex)], stats, resourcePolicy.startsWith('effects'),
-        handMagicIds.value.filter(id => !resourceUsedMagic.has(id)), scorePolicy, resourcePolicy==='effects-public'||resourcePolicy==='effects-tail'||scorePolicy&&exam.value.kind!=='DEFENCE', resourcePolicy==='effects-tail'||scorePolicy&&exam.value.kind!=='DEFENCE',resourcePolicy==='effects-duo'), resourcePolicy,
+      selected ??= chooseObservedPair(observePolicyHand(resourcePolicy, turnIndex, handState.visible, state, playerHp, enemyHp,
+        enemyDeck[turnIndex * 2 + knownEnemySlotIndexForTurn(turnIndex)], stats,
+        handMagicIds.value.filter(id => !resourceUsedMagic.has(id)), turnIndex === 0 && !resumed), resourcePolicy,
         resourcePreferredPlanMode === 'priority' ? resourcePreferredPlan : undefined);
     } else if (options.autoBestMode) {
       const candidates = enumerateVisiblePlayerPairs(handState.visible);
@@ -4892,8 +5270,7 @@ function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: Simulatio
         const enemyHpBeforePhase = enemyHp;
         const targetElement = resolveTargetElement(enemyAction);
         const duoActive = isDuoActiveForPair(magicId, pairedMagicId);
-        const playerAttack = calculatePlayerDamage(magicId, targetElement, state, rng, stats, duoActive, enemyAction,
-          forceFinisherTripleCritical.value && exam.value.kind === 'BASIC', enemyHp);
+        const playerAttack = calculatePlayerDamage(magicId, targetElement, state, rng, stats, duoActive, enemyAction);
         if (stats.playerAttackSnapshots && playerAttack.transferSnapshot) {
           stats.playerAttackSnapshots.push(playerAttack.transferSnapshot);
         }
@@ -4936,6 +5313,16 @@ function runOneSimulation(rng: StatefulRng, keepLog: boolean, options: Simulatio
       }
     }
 
+    // Only actions which have both resolved enter the observation history.
+    if (resourceController9?.guard?.cover && resourcePolicy?.startsWith('learned-hand-v9') && firstEnemy && secondEnemy) {
+      resourceController9.guard.cover.opponent?.played(firstEnemy.slotLabel,firstEnemy.estimatedDamage,
+        secondEnemy.slotLabel,secondEnemy.estimatedDamage);
+    }
+    if (resourceController9?.history && resourcePolicy?.startsWith('learned-hand-v9')) {
+      resourceController9.history.played(turnIndex+1, effectiveEnemyActionElement(firstEnemy), effectiveEnemyActionElement(secondEnemy));
+      if(firstEnemy&&secondEnemy)resourceController9.mixed?.reserve?.played(turnIndex+1,firstEnemy.slotLabel,
+        firstEnemy.estimatedDamage,secondEnemy.slotLabel,secondEnemy.estimatedDamage);
+    }
     const burnDamage = applyBurnDamage(state, playerHp);
     if (burnDamage > 0) {
       playerHp -= burnDamage;
@@ -6187,8 +6574,6 @@ function calculatePlayerDamage(
   stats: SimulationStats,
   duoActive = false,
   targetEnemy?: RuntimeEnemyAction,
-  forceTripleCriticalFinisher = false,
-  remainingEnemyHp = Infinity,
 ) {
   const parsed = parseMagicId(magicId);
   const magic = magicById(magicId);
@@ -6249,13 +6634,6 @@ function calculatePlayerDamage(
   let evasionCount = 0;
   let criticalCount = 0;
   let damage = 0;
-  // Only a real three-hit, critical-capable finishing attack is eligible.
-  // Guts, evasion, blind and damage nullification must not be bypassed.
-  const fixedFinisherEligible = forceTripleCriticalFinisher && hitCount === 3
-    && damageBase.criticalChance > 0 && remainingEnemyHp > 0
-    && !state.enemyGuts?.some(entry => entry.turns > 0 && entry.count > 0
-      && timedRateAppliesToEnemy(entry, targetEnemySlotKey));
-  let tripleCriticalDamage = 0;
   for (let hit = 0; hit < hitCount; hit += 1) {
     if (evasionRate > 0) {
       const evaded = rollEffect(evasionRate * 100, rng, false);
@@ -6266,7 +6644,7 @@ function calculatePlayerDamage(
     }
     // Still consume the ordinary roll. Scouting only forces an already
     // possible critical on one chosen card, never on enemies or frozen buffs.
-    const proposal=resourceImportanceWeight===undefined||favorableEffects.value||fixedFinisherEligible?undefined:criticalProposal(damageBase.criticalChance);
+    const proposal=resourceImportanceWeight===undefined||favorableEffects.value?undefined:criticalProposal(damageBase.criticalChance);
     const criticalRolled = damageBase.criticalChance > 0 && rollEffect((proposal?.proposal??damageBase.criticalChance) * 100, rng, true);
     if(proposal)resourceImportanceWeight!*=proposal.weight(criticalRolled);
     const criticalForced = !criticalRolled&&damageBase.criticalChance>0&&resourceCriticalScoutCard===parsed.deckIndex
@@ -6279,14 +6657,6 @@ function calculatePlayerDamage(
     const hitDamage = floorAttackDamage(raw);
     if (criticalActive && hitDamage > 0) criticalCount += 1;
     damage += hitDamage;
-    if (fixedFinisherEligible) tripleCriticalDamage += floorAttackDamage(
-      (baseDamage * CRITICAL_DAMAGE_MULTIPLIER / hitCount) * randomFactor);
-  }
-  // Reuse exactly the ordinary hit/damage rolls. An attack that would not finish
-  // even with three criticals remains an ordinary probabilistic attack.
-  if (fixedFinisherEligible && evasionCount === 0 && tripleCriticalDamage >= remainingEnemyHp) {
-    damage = tripleCriticalDamage;
-    criticalCount = 3;
   }
   const cachedResult = simulationRuntimeCache?.playerDamageResult;
   transferSnapshot.criticalCount = criticalCount;

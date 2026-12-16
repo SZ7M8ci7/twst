@@ -1,5 +1,6 @@
 import { MAX_ISLANDS, type SearchProgress, type SearchResult } from '@/domain/examSearch/types';
 import type { SessionCheckpoint } from '@/domain/examSearch/scheduler';
+import { highestBattle } from '@/domain/examSearch/bestBattle';
 
 const MAX_RESULTS_PER_ISLAND = 8;
 
@@ -17,6 +18,8 @@ export function chooseIslandCount(cores?: number, memory?: number): 1 | 2 | 3 | 
 export function mergeIslandResults(
   rows: readonly SearchResult[][],
   owners: Record<string, number> = {},
+  preferHighestScore = false,
+  preferMoreTrials = false,
 ): { results: SearchResult[]; owners: Record<string, number> } {
   const occurrences = new Map<string, Array<{ island: number; result: SearchResult }>>();
   const order: string[] = [];
@@ -37,8 +40,16 @@ export function mergeIslandResults(
     const selectedIsland = values.some(value => value.island === previous)
       ? previous
       : Math.min(...values.map(value => value.island));
-    const selected = values.find(value => value.island === selectedIsland)!;
-    mergedOwners[id] = selectedIsland;
+    let selected = values.find(value => value.island === selectedIsland)!;
+    if (selected.result.provisional) selected = values.find(value => !value.result.provisional) ?? selected;
+    if (preferMoreTrials) for (const value of values) {
+      const count=(row:SearchResult)=>row.validationSummary?.metrics.n??row.validation.scores.length;
+      if (count(value.result)>count(selected.result)) selected=value;
+    }
+    if (preferHighestScore) for (const value of values) {
+      if ((value.result.validationBest?.score ?? -1) > (selected.result.validationBest?.score ?? -1)) selected = value;
+    }
+    mergedOwners[id] = selected.island;
     results.push(selected.result);
   }
   return { results: results.slice(0, MAX_ISLANDS * MAX_RESULTS_PER_ISLAND), owners: mergedOwners };
@@ -49,10 +60,13 @@ const phaseOrder: Record<SearchProgress['phase'], number> = { generate: 0, valid
 export function aggregateIslandProgress(
   progresses: readonly (SearchProgress | undefined)[],
   owners: Record<string, number> = {},
+  preferHighestScore = false,
+  preferMoreTrials = false,
 ): { progress: SearchProgress; owners: Record<string, number> } {
   const capped = progresses.slice(0, MAX_ISLANDS);
   const present = capped.filter((progress): progress is SearchProgress => !!progress);
-  const merged = mergeIslandResults(capped.map(progress => progress?.results ?? []), owners);
+  const merged = mergeIslandResults(capped.map(progress => progress?.results ?? []), owners, preferHighestScore, preferMoreTrials);
+  const bestBattle = highestBattle(present.map(progress => progress.bestBattle));
   const phase = present.length
     ? present.reduce((current, progress) => phaseOrder[progress.phase] < phaseOrder[current] ? progress.phase : current, 'done' as SearchProgress['phase'])
     : 'generate';
@@ -66,6 +80,7 @@ export function aggregateIslandProgress(
       tasksTotal: sum('tasksTotal'),
       elapsedMs: present.reduce((max, progress) => Math.max(max, progress.elapsedMs), 0),
       results: merged.results,
+      ...(bestBattle && { bestBattle }),
     },
     owners: merged.owners,
   };
@@ -79,6 +94,7 @@ export function createParallelCheckpoint(
 ): SessionCheckpoint {
   const children = checkpoints.slice(0, MAX_ISLANDS).map(({ parallel: _parallel, ...checkpoint }) => checkpoint);
   const merged = mergeIslandResults(children.map(checkpoint => checkpoint.finalists), owners);
+  const bestBattle = highestBattle(children.map(child => child.bestBattle));
   const seen = [...new Set(children.flatMap(checkpoint => checkpoint.seen))];
   const sum = (field: 'cursor' | 'trialSerial' | 'evaluatedCount' | 'tasksTotal') =>
     children.reduce((total, checkpoint) => total + (checkpoint[field] ?? 0), 0);
@@ -87,9 +103,11 @@ export function createParallelCheckpoint(
   const normalizedElapsed = Number.isFinite(elapsed) ? Math.max(0, elapsed as number) : max('elapsed');
   return {
     cursor: sum('cursor'), seen, pool: [], finalists: merged.results, pending: [],
+    ...(bestBattle && { bestBattle }),
     round: max('round'), elapsed: normalizedElapsed, trialSerial: sum('trialSerial'), nonce: baseNonce,
     evaluatedCount: sum('evaluatedCount'), tasksTotal: sum('tasksTotal'), mutationRound: max('mutationRound'),
     generatedCount: children.reduce((total, checkpoint) => total + (checkpoint.generatedCount ?? checkpoint.seen.length), 0),
+    searchMode: children[0]?.searchMode,
     parallel: { baseNonce, checkpoints: children, owners: merged.owners },
   };
 }

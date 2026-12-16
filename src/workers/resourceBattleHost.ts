@@ -8,7 +8,7 @@ import type { BattleEngine } from '@/domain/examSearch/types';
 
 // Runs the existing simulator without a DOM. Keep the adapter small while the
 // battle state machine is still hosted in examSimulator.vue.
-export function createResourceBattleHost(): BattleEngine {
+export function createResourceBattleHost(fastForecast = false): BattleEngine {
   const node = (): any => ({ parent: null, children: [] });
   const renderer = createRenderer<any, any>({
     patchProp: () => undefined, insert: (child, parent) => { child.parent = parent; parent.children.push(child); },
@@ -24,8 +24,9 @@ export function createResourceBattleHost(): BattleEngine {
   app.use(createI18n({ legacy: false, locale: 'ja', messages: { ja } }));
   app.provide(routerKey, { currentRoute: { value: { query: {} } } } as any);
   const simulator = app.mount(node()) as any;
-  return { prepare: (input, candidate) => simulator.prepareResourceCandidate(input, candidate),
-    trial: (seed, policy, log) => simulator.runResourceTrial(seed, policy, log),
+  return { prepare: (input, candidate) => simulator.prepareResourceCandidate(input, candidate, fastForecast),
+    setHandPolicy: weights => simulator.setHandPolicy(weights),
+    trial: (seed, policy, log, recordPlan) => simulator.runResourceTrial(seed, policy, log, recordPlan),
     scout: (seed, policy, cardIndex, idealHand, magic) => simulator.scoutResourceCritical(seed,policy,cardIndex,idealHand,magic),
     scoutTargets: () => simulator.resourceCriticalTargets(),
     importanceTrial: (seed,policy) => simulator.runResourceImportanceTrial(seed,policy),

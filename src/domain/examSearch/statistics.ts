@@ -1,12 +1,17 @@
 import { emptySamples, type AutoScoreMetrics, type SearchInput, type SearchResult, type Samples, type SearchProgress, type ScoreDistribution, type ScoreMetrics } from '@/domain/examSearch/types';
+import { bestResultBattle } from '@/domain/examSearch/bestBattle';
 
 /** The same development ranking for composition search and fixed-team comparison. */
-export function searchDevelopmentQuality(samples: Samples, input: Pick<SearchInput, 'attempts' | 'desiredProbability'>): number {
-  const auto = autoScoreMetrics(samples, input.attempts, input.desiredProbability);
-  const mean = (samples.fitnessSum ?? samples.scores.reduce((a, b) => a + b, 0)) / Math.max(1, auto.n);
-  // Ordinary outcomes, including failed attempts, determine the objective.
-  // Near-win fitness only guides candidates with no positive ordinary score.
-  return auto.expectedBestScore || mean * 1e-9;
+export function searchDevelopmentQuality(samples: Samples, input: Pick<SearchInput, 'target' | 'attempts' | 'desiredProbability'>): number {
+  if (input.target === 0) {
+    const auto = autoScoreMetrics(samples, input.attempts, input.desiredProbability);
+    const mean = (samples.fitnessSum ?? samples.scores.reduce((a, b) => a + b, 0)) / Math.max(1, auto.n);
+    // Reachable score first; maximum and mean only break ties.
+    return (auto.empiricalScore ?? 0) + auto.max * 1e-6 + mean * 1e-9;
+  }
+  const m = metrics(samples, input.target, input.attempts);
+  const mean = (samples.fitnessSum ?? samples.scores.reduce((a, b) => a + b, 0)) / Math.max(1, m.n);
+  return m.reach * input.target + m.max + mean * .1;
 }
 
 export function reachProbability(p: number, attempts: number): number {
@@ -25,7 +30,6 @@ export function interval(successes: number, n: number, z = 3.5): [number, number
   const half = z * Math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / denominator;
   return [Math.max(0, middle - half), Math.min(1, middle + half)];
 }
-/** Standalone threshold diagnostics for historical benchmark reports, not search ranking. */
 export function metrics(samples: Samples, target: number, attempts: number):ScoreMetrics {
   const n = samples.scores.length;
   const successes = samples.scores.filter(s => s >= target).length;
@@ -40,19 +44,17 @@ function normalizedScore(score:number):number {
 /** Expected best of repeated draws from the ordinary empirical distribution. */
 export function expectedBestScore(samples: Samples, attempts: number): number {
   if (!samples.scores.length || !Number.isInteger(attempts) || attempts < 1) return 0;
-  return expectedBestFromSorted(samples.scores.length, sortedPositiveScores(samples), attempts);
+  const sorted = samples.scores.map(normalizedScore).sort((a,b)=>a-b), n = sorted.length;
+  return sorted.reduce((sum,score,index)=>sum+score*
+    (Math.pow((index+1)/n,attempts)-Math.pow(index/n,attempts)),0);
 }
-function expectedBestFromSorted(n: number, positive: number[], attempts: number): number {
-  if (!n || !Number.isInteger(attempts) || attempts < 1) return 0;
-  // Descending positive scores share the sort used by the display summaries.
-  // Zero/invalid outcomes still contribute to n and the chance of failing.
-  let sum = 0, index = 0;
-  while (index < positive.length) {
-    const start = index, score = positive[index];
-    do index++; while (index < positive.length && positive[index] === score);
-    sum += score * (Math.pow((n - start) / n, attempts) - Math.pow((n - index) / n, attempts));
-  }
-  return sum;
+
+export const BEST_SCORE_ATTEMPTS = 300;
+export function rankedBest300(results: readonly SearchResult[]): SearchResult[] {
+  return results.map(result => ({result, value: expectedBestScore(result.validation, BEST_SCORE_ATTEMPTS)}))
+    .sort((a,b) => a.result.candidate.cost-b.result.candidate.cost || b.value-a.value
+      || b.result.validation.scores.length-a.result.validation.scores.length)
+    .map(row=>row.result);
 }
 export function scoreDistribution(samples: Samples):ScoreDistribution {
   return distributionFromSorted(samples.scores.length, sortedPositiveScores(samples));
@@ -91,18 +93,16 @@ function autoScoreFromSorted(samples: Samples, attempts: number, desired: number
       if(empiricalScore!==null && conservativeScore!==null) break;
     }
   }
-  return {n,retired:Number.isFinite(samples.retired)?samples.retired:0,
-    expectedBestScore:n?expectedBestFromSorted(n,positive,attempts):null,empiricalScore,conservativeScore,max};
+  return {n,retired:Number.isFinite(samples.retired)?samples.retired:0,empiricalScore,conservativeScore,max};
+}
+export function resultMetrics(result:SearchResult,target:number,attempts:number):ScoreMetrics {
+  const summary=result.validationSummary;
+  return summary?.target===target&&summary.attempts===attempts?summary.metrics:metrics(result.validation,target,attempts);
 }
 export function resultAutoScore(result:SearchResult, attempts:number, desired:number):AutoScoreMetrics {
   const cached=result.validationSummary?.auto;
   if(cached && cached.attempts===attempts && cached.desiredProbability===desired) return cached.metrics;
   return autoScoreMetrics(result.validation,attempts,desired);
-}
-export function resultExpectedBestScore(result: SearchResult, attempts: number): number | null {
-  if (result.validation.scores.length) return expectedBestScore(result.validation, attempts);
-  const cached = result.validationSummary?.auto;
-  return cached?.attempts === attempts ? cached.metrics.expectedBestScore ?? null : null;
 }
 export function resultScoreDistribution(result:SearchResult):ScoreDistribution {
   if(result.validation.scores.length)return scoreDistribution(result.validation);
@@ -112,19 +112,29 @@ export function resultScoreDistribution(result:SearchResult):ScoreDistribution {
   if(legacy)return {n:legacy.n,max:normalizedScore(legacy.max),p95:null};
   return scoreDistribution(result.validation);
 }
-export function displayProgress(progress:SearchProgress,attempts:number,desiredProbability=0.05):SearchProgress {
+export function displayValue(result:SearchResult, goal:SearchInput['displayGoal'], attempts:number):number | undefined {
+  if (!goal || goal === 'peak') return undefined;
+  if (!result.validation.scores.length) return result.validationSummary?.displayValue;
+  return goal === 'expected' ? expectedBestScore(result.validation,attempts) :
+    metrics(result.validation,goal.threshold,attempts).reach;
+}
+
+export function displayProgress(progress:SearchProgress,target:number,attempts:number,desiredProbability=0.05,goal?:SearchInput['displayGoal']):SearchProgress {
   return {...progress,results:progress.results.map(result=>{
-    // Sort once for both summaries. Checkpoints, unlike display packets,
-    // retain their trial arrays and can always recompute the current objective.
-    const positive=sortedPositiveScores(result.validation);
-    const auto=result.validation.scores.length
-      ? autoScoreFromSorted(result.validation,attempts,desiredProbability,3.5,positive)
-      : resultAutoScore(result,attempts,desiredProbability);
-    const scoreDistribution=result.validation.scores.length
+    // Each progress packet needs both summaries. Sort the growing validation
+    // batch once so frequent UI updates leave more time for battle trials.
+    const positive=target===0?sortedPositiveScores(result.validation):undefined;
+    const auto=positive?autoScoreFromSorted(result.validation,attempts,desiredProbability,3.5,positive):undefined;
+    const scoreDistribution=positive && result.validation.scores.length
       ? distributionFromSorted(result.validation.scores.length,positive) : resultScoreDistribution(result);
     return {candidate:result.candidate,development:emptySamples(),validation:{...result.validation,scores:[]},validationTarget:result.validationTarget,
-      validationBest:result.validationBest,validationSummary:{attempts,scoreDistribution,
-        auto:{attempts,desiredProbability,metrics:auto}}};
+      ...(result.provisional ? { provisional:true } : {}),
+      validationBest:result.validationBest,
+      ...(progress.bestBattle && result.developmentBest ? { developmentBest: result.developmentBest } : {}),
+      ...(result.observedBest ? { observedBest: result.observedBest } : {}),
+      validationSummary:{target,attempts,scoreDistribution,metrics:auto?{n:auto.n,successes:0,p:0,reach:0,low:0,high:0,max:auto.max}:metrics(result.validation,target,attempts),
+        ...(goal ? {displayValue:displayValue(result,goal,attempts)} : {}),
+        ...(auto?{auto:{attempts,desiredProbability,metrics:auto}}:{})}};
   })};
 }
 function compareNullableDescending(a:number|null,b:number|null):number {
@@ -133,11 +143,9 @@ function compareNullableDescending(a:number|null,b:number|null):number {
   return b-a;
 }
 function compareAutoMetricValues(am:AutoScoreMetrics,bm:AutoScoreMetrics,a:SearchResult,b:SearchResult):number {
-  const ah=(am.expectedBestScore??0)>0, bh=(bm.expectedBestScore??0)>0;
+  const ah=am.conservativeScore!==null||am.empiricalScore!==null, bh=bm.conservativeScore!==null||bm.empiricalScore!==null;
   return Number(bh)-Number(ah)
     || Number(bm.n>=b.validationTarget)-Number(am.n>=a.validationTarget)
-    || compareNullableDescending(am.expectedBestScore,bm.expectedBestScore)
-    || a.candidate.cost-b.candidate.cost
     || compareNullableDescending(am.conservativeScore,bm.conservativeScore)
     || compareNullableDescending(am.empiricalScore,bm.empiricalScore)
     || bm.max-am.max;
@@ -146,14 +154,56 @@ export function compareAutoResults(a:SearchResult,b:SearchResult,attempts:number
   const am=resultAutoScore(a,attempts,desired),bm=resultAutoScore(b,attempts,desired);
   return compareAutoMetricValues(am,bm,a,b);
 }
-export function rankedResults(results: SearchResult[], attempts: number, desired: number): SearchResult[] {
-  return results.map(result=>({result,metrics:resultAutoScore(result,attempts,desired)}))
-    .sort((a,b)=>compareAutoMetricValues(a.metrics,b.metrics,a.result,b.result)||a.result.candidate.cost-b.result.candidate.cost)
+export function rankedResults(results: SearchResult[], target: number, attempts: number, desired: number, kind?: SearchInput['preset']['kind']): SearchResult[] {
+  if (kind === 'BASIC') {
+    return results.map(result => ({ result, peak: bestResultBattle(result)?.score ?? resultScoreDistribution(result).max }))
+      .sort((a, b) => b.peak - a.peak || a.result.candidate.cost - b.result.candidate.cost)
+      .map(row => row.result);
+  }
+  if(target===0) return results.map(result=>({result,metrics:resultAutoScore(result,attempts,desired)}))
+    .sort((a,b)=>a.result.candidate.cost-b.result.candidate.cost||compareAutoMetricValues(a.metrics,b.metrics,a.result,b.result))
     .map(row=>row.result);
+  return [...results].sort((a, b) => {
+    const am = resultMetrics(a, target, attempts), bm = resultMetrics(b, target, attempts);
+    const ac = am.n >= a.validationTarget && am.low >= desired;
+    const bc = bm.n >= b.validationTarget && bm.low >= desired;
+    // Always retain the no-upgrade baseline; cost is primary, never a tiny max-score gain.
+    return Number(b.candidate.cost === 0) - Number(a.candidate.cost === 0)
+      || Number(bc) - Number(ac) || a.candidate.cost - b.candidate.cost || bm.reach - am.reach || bm.max - am.max;
+  });
 }
 
-export function compactResults(results: SearchResult[], attempts:number, desired:number):SearchResult[] {
-  const rows=results.map(result=>({result,metrics:resultAutoScore(result,attempts,desired)}));
+export function rankForDisplay(rows: SearchResult[], input: SearchInput, priority: 'cost' | 'score' = 'cost'): SearchResult[] {
+  const goal = input.displayGoal;
+  if (goal === 'peak') return rankedResults(rows,0,input.attempts,input.desiredProbability,'BASIC');
+  const ranked = rankedResults(rows,input.target,input.attempts,input.desiredProbability,input.preset.kind);
+  if (goal) return ranked.map(result => ({result,value:displayValue(result,goal,input.attempts)}))
+    .sort((a,b) => {
+      const byCost = a.result.candidate.cost - b.result.candidate.cost;
+      const byScore = (b.value ?? 0) - (a.value ?? 0);
+      return Number(b.value !== undefined) - Number(a.value !== undefined)
+        || (priority === 'score' ? byScore || byCost : byCost || byScore)
+        || (b.result.observedBest?.score ?? 0) - (a.result.observedBest?.score ?? 0);
+    })
+    .map(row => row.result);
+  if (input.preset.kind === 'BASIC' || !rows.some(r => r.provisional)) return ranked;
+  return ranked.sort((a,b) => Number(!!a.provisional) - Number(!!b.provisional)
+    || (a.provisional && b.provisional ? a.candidate.cost - b.candidate.cost
+      || (b.observedBest?.score ?? 0) - (a.observedBest?.score ?? 0) : 0));
+}
+
+export function compactResults(results: SearchResult[], target:number, attempts:number, desired:number):SearchResult[] {
+  if(target===0) {
+    const rows=results.map(result=>({result,metrics:resultAutoScore(result,attempts,desired)}));
+    return [...new Set(rows.map(r=>r.result.candidate.cost))].sort((a,b)=>a-b).map(cost=>
+      rows.filter(row=>row.result.candidate.cost===cost).sort((a,b)=>compareAutoMetricValues(a.metrics,b.metrics,a.result,b.result))[0].result);
+  }
+  const rows=results.map(result=>({result,metrics:resultMetrics(result,target,attempts)}));
   return [...new Set(rows.map(r=>r.result.candidate.cost))].sort((a,b)=>a-b).map(cost=>
-    rows.filter(row=>row.result.candidate.cost===cost).sort((a,b)=>compareAutoMetricValues(a.metrics,b.metrics,a.result,b.result))[0].result);
+    rows.filter(r=>r.result.candidate.cost===cost).sort((a,b)=>{
+      const qualified=(r:typeof a)=>r.metrics.n>=r.result.validationTarget&&r.metrics.low>=desired;
+      // Maximize the critical ceiling among teams satisfying the user's reach
+      // condition. If none is confirmed, still expose the highest observed one.
+      return Number(qualified(b))-Number(qualified(a))||b.metrics.max-a.metrics.max||b.metrics.reach-a.metrics.reach;
+    })[0].result);
 }

@@ -8,17 +8,26 @@ export function createCompletionCheck(
   ownedOptions: readonly Pick<SearchCard, 'name'>[],
   supportOptions: readonly Pick<SearchCard, 'name'>[],
   requiredCards: readonly string[] = input.requiredCards ?? [],
+  breakRoom?: ReadonlyMap<string, number>,
 ): ((partial: readonly Pick<SearchCard, 'name' | 'support'>[]) => boolean) | undefined {
   const requiredCharacters = [...new Set(input.requiredCharacters ?? [])];
-  if (!requiredCards.length && !requiredCharacters.length) return undefined;
+  let minBreaks = breakRoom?.size ? Math.floor(input.budget / input.itemsPerLimitBreak) : 0;
+  if (!requiredCards.length && !requiredCharacters.length && !minBreaks) return undefined;
   const supportAllowed = examUsesSupport(input.preset), ownCount = supportAllowed ? 4 : 5;
   const ownedNames = new Set(ownedOptions.map(card => card.name));
-  const byCharacter = new Map<string, Set<string>>();
-  for (const name of ownedNames) {
+  const room = (name: string) => breakRoom?.get(name) ?? 0;
+  // No per-proposal checks are needed if even the lowest-capacity lineup fits.
+  const byRoom = minBreaks ? [...ownedNames].sort((a, b) => room(b) - room(a)) : [];
+  if (minBreaks && byRoom.slice(-ownCount).reduce((n, name) => n + room(name), 0) >= minBreaks) {
+    minBreaks = 0;
+    if (!requiredCards.length && !requiredCharacters.length) return undefined;
+  }
+  // For growth proposals, the first card of each character can absorb
+  // the most limit breaks. Unconstrained searches keep their original order.
+  const byCharacter = new Map<string, string>();
+  for (const name of minBreaks ? byRoom : ownedNames) {
     const character = catalog[name]?.chara;
-    if (!character) continue;
-    if (!byCharacter.has(character)) byCharacter.set(character, new Set());
-    byCharacter.get(character)!.add(name);
+    if (character && !byCharacter.has(character)) byCharacter.set(character, name);
   }
   const requiredSet = new Set(requiredCards), characterSet = new Set(requiredCharacters);
   // Supports with the same requirement coverage are interchangeable here.
@@ -30,7 +39,7 @@ export function createCompletionCheck(
     if (!supportGroups.has(key)) supportGroups.set(key, name);
   }
   const cache = new Map<string, boolean>();
-  return partial => {
+  const canComplete = (partial: readonly Pick<SearchCard, 'name' | 'support'>[]) => {
     const key = partial.map(card => `${card.support ? 's' : 'o'}:${card.name}`).sort().join('|');
     const cached = cache.get(key);
     if (cached !== undefined) return cached;
@@ -46,8 +55,22 @@ export function createCompletionCheck(
         if (pending.length > remaining || pending.some(name => !ownedNames.has(name))) return false;
         const covered = new Set([...characters, ...pending.map(name => catalog[name]?.chara), catalog[supportName ?? '']?.chara]);
         const missing = requiredCharacters.filter(name => !covered.has(name));
-        return pending.length + missing.length <= remaining && missing.every(character =>
-          [...(byCharacter.get(character) ?? [])].some(name => !used.has(name)));
+        if (pending.length + missing.length > remaining || missing.some(character => !byCharacter.has(character))) return false;
+        if (!minBreaks) return true;
+        // Each missing character needs a distinct owned slot. Fill those
+        // first, then use the largest remaining capacities in the free slots.
+        // Neither a guest nor its limit breaks count towards the allowance.
+        const selected = new Set([...used, ...pending]);
+        for (const character of missing) selected.add(byCharacter.get(character)!);
+        let available = 0;
+        for (const name of selected) available += room(name);
+        for (const name of byRoom) {
+          if (available >= minBreaks || selected.size === ownCount || !room(name)) break;
+          if (selected.has(name)) continue;
+          selected.add(name);
+          available += room(name);
+        }
+        return available >= minBreaks;
       };
       feasible = borrowed.length || !supportAllowed ? fits() : [...supportGroups.values()].some(fits);
     }
@@ -55,4 +78,11 @@ export function createCompletionCheck(
     cache.set(key, feasible);
     return feasible;
   };
+  // The user sets an upper bound. A restricted collection or a mandatory
+  // lineup can make only part of it usable, including zero.
+  while (minBreaks > 0 && !canComplete([])) {
+    minBreaks--;
+    cache.clear();
+  }
+  return !minBreaks && !requiredCards.length && !requiredCharacters.length ? undefined : canComplete;
 }

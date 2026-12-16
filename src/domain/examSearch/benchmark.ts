@@ -27,7 +27,7 @@ export interface BenchmarkWinner {
   trials: number;
 }
 
-/** Use the ordinary validation trials behind the search table's highest-score column. */
+/** Compare benchmark finalists using their independent validation battles. */
 export function benchmarkWinner(finalists: SearchResult[]): BenchmarkWinner | null {
   let winner: BenchmarkWinner | null = null;
   let winnerId = '';

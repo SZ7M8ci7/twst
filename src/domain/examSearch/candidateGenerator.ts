@@ -4,7 +4,7 @@ import { parseMagicBuffsFromEtc, type ParsedBuff } from '@/utils/buffParser';
 import { criticalRatePowerScale, criticalTailMultiplier } from '@/utils/criticalRates';
 import { evasionRateByPower, defenceEvasionValue } from '@/utils/evasionRates';
 import { yieldToHost } from '@/utils/yieldToHost';
-import { searchCardVariants as cardVariants, challengeVariants, inputUpgradeTargets, examUsesSupport, allocationCards, upgradeCost,
+import { searchCardVariants as cardVariants, challengeVariants, upgradeTargets, examUsesSupport, allocationCards, upgradeCost,
   requiredCardSupportAssignments, requiredOwnedNames, candidateSatisfiesConstraints } from '@/domain/examSearch/variants';
 import type { Candidate, SearchCard, SearchInput, PolicyKind } from '@/domain/examSearch/types';
 import { createCompletionCheck } from '@/domain/examSearch/completion';
@@ -37,11 +37,11 @@ function* donorReductions(caps:number[],required:number,index=0,prefix:number[]=
     yield* donorReductions(caps,required-amount,index+1,[...prefix,amount]);
 }
 
-function* taskSteps(input: SearchInput, catalog: Catalog): Generator<void,GenerationTask[]> {
+function* taskSteps(input: SearchInput, catalog: Catalog, ownedOpening = 0): Generator<void,GenerationTask[]> {
   const supportAllowed=examUsesSupport(input.preset),ownCount=supportAllowed?4:5;
   const challenges = challengeVariants(input), lanes = new Map<number, GenerationTask[]>();
   for (const card of input.roster) {
-    for (const totsu of [card.totsu, ...inputUpgradeTargets(input, card, catalog, input.budget)]) {
+    for (const totsu of [card.totsu, ...upgradeTargets(card, catalog[card.name].rare, input.budget, input.itemsPerLimitBreak)]) {
       const cost = (totsu - card.totsu) * input.itemsPerLimitBreak;
       if (!lanes.has(cost)) lanes.set(cost, []);
       const style = [...card.name].reduce((sum,c)=>sum+c.charCodeAt(0),totsu) % 3;
@@ -154,6 +154,10 @@ function* taskSteps(input: SearchInput, catalog: Catalog): Generator<void,Genera
   const queues = [...lanes].sort(([a], [b]) => a - b).map(([, tasks]) => tasks);
   const output: GenerationTask[] = [];
   for (let i = 0; queues.some(q => i < q.length); i++) for (const queue of queues) if (queue[i]) output.push(queue[i]);
+  // A short-budget worker can request the first owned anchors alone.
+  // Never skip required-card and character processing when specified.
+  if (ownedOpening>0 && !input.requiredCards?.length && !input.requiredCharacters?.length && !input.seedTeams?.length)
+    return output.filter(t=>!t.cost).slice(0,ownedOpening);
   if(supportAllowed&&challenges.length) {
     // A support rejected by every owned-anchor beam never gets a real battle.
     // Rank each support's baseline path by a promising pair. Its owned slots
@@ -235,7 +239,7 @@ function* taskSteps(input: SearchInput, catalog: Catalog): Generator<void,Genera
     uniqueTeams.add(key);
     for(const [index,name] of team.slice(0,ownCount).entries()) {
       const card=input.roster.find(c=>c.name===name)!;
-      for(const totsu of [...(index===0?[card.totsu]:[]),...inputUpgradeTargets(input, card, catalog, input.budget)])
+      for(const totsu of [...(index===0?[card.totsu]:[]),...upgradeTargets(card,catalog[name].rare,input.budget,input.itemsPerLimitBreak)])
         for(const ids of challenges)seeds.push({anchor:name,totsu,cost:(totsu-card.totsu)*input.itemsPerLimitBreak,challenges:ids,style:0,seedTeam:team});
     }
   }
@@ -349,8 +353,8 @@ export function buildTasks(input: SearchInput, catalog: Catalog): GenerationTask
   return next.value;
 }
 
-export async function buildTasksAsync(input: SearchInput,catalog:Catalog,stop:()=>boolean):Promise<GenerationTask[]|undefined> {
-  const steps=taskSteps(input,catalog);
+export async function buildTasksAsync(input: SearchInput,catalog:Catalog,stop:()=>boolean,ownedOpening=0):Promise<GenerationTask[]|undefined> {
+  const steps=taskSteps(input,catalog,ownedOpening);
   let lastYield=performance.now();
   while(!stop()) {
     const next=steps.next();
@@ -643,7 +647,7 @@ function* duoChainSteps(input:SearchInput,task:GenerationTask,catalog:Catalog):G
     const byCost=new Map<number,Map<string,{card:SearchCard;value:number;linked:boolean}>>();
     for(const raw of input.roster) {
       if(raw.name===name)continue;
-      for(const target of inputUpgradeTargets(input, raw, catalog, remaining)) {
+      for(const target of upgradeTargets(raw,catalog[raw.name].rare,remaining,input.itemsPerLimitBreak)) {
         if(++work%64===0)yield;
         const variants=cardVariants(raw,catalog[raw.name].rare,false,target)
           .filter(c=>c.selectedMagic.includes(2)&&c.magicLevels[1]>=5);
@@ -784,7 +788,7 @@ function* generateSteps(input: SearchInput, task: GenerationTask, catalog: Catal
   let options = input.roster.filter(c => (fixedSupport||c.name !== task.anchor)
     && !requiredOwned.includes(c.name)
     &&(!task.seedTeam||task.seedTeam.slice(0,ownCount).includes(c.name)))
-    .flatMap(c => [c.totsu,...(splitBudget?inputUpgradeTargets(input, c, catalog, input.budget-task.cost):[])]
+    .flatMap(c => [c.totsu,...(splitBudget?upgradeTargets(c,catalog[c.name].rare,input.budget-task.cost,input.itemsPerLimitBreak):[])]
       .flatMap(t=>cardVariants(c,catalog[c.name].rare,false,t)));
   let supportOptions = supportAllowed?input.supports.filter(c=>(!task.seedTeam||c.name===task.seedTeam[4])
     &&(!forcedSupport||c.name===forcedSupport)).flatMap(s => cardVariants(s, catalog[s.name].rare, true)):[];
@@ -802,7 +806,7 @@ function* generateSteps(input: SearchInput, task: GenerationTask, catalog: Catal
     const targetsByName = new Map<string, number[]>();
     for (const name of requiredOwned) {
       const raw=input.roster.find(c=>c.name===name)!;
-      targetsByName.set(name,[raw.totsu,...inputUpgradeTargets(input, raw, catalog, input.budget)]);
+      targetsByName.set(name,[raw.totsu,...upgradeTargets(raw,catalog[name].rare,input.budget,input.itemsPerLimitBreak)]);
     }
     const allocations:{name:string;target:number}[][]=[];
     const visit=(index:number,cost:number,row:{name:string;target:number}[])=>{
@@ -938,6 +942,9 @@ function* generateSteps(input: SearchInput, task: GenerationTask, catalog: Catal
     }),depth);
   }
   const finished: { cards: SearchCard[]; value: number }[] = [];
+  // With all five owned slots locked there is only one team. Preserve the
+  // legal investment splits enumerated above, e.g. two separate M3 unlocks.
+  const finishLimit = ownCount === 5 && requiredOwned.length === ownCount ? 96 : requiredNames.length ? 8 : 2;
   let supportCount = 0;
   for (const own of beam) for (const support of fixedSupport||supportFirst||!supportAllowed?[null]:supportOptions) {
     if (++supportCount % 128 === 0) yield;
@@ -960,7 +967,7 @@ function* generateSteps(input: SearchInput, task: GenerationTask, catalog: Catal
     const duplicate = finished.findIndex((e,i) => i > 0 && signature(e) === composition
       && finished.slice(0,i).some(previous=>signature(previous) === composition));
     if (duplicate >= 0) finished.splice(duplicate,1);
-    if (finished.length > (requiredNames.length ? 8 : 2)) finished.pop();
+    if (finished.length > finishLimit) finished.pop();
   }
   const setups: typeof finished = [];
   for (const {cards} of input.preset.kind==='DEFENCE'?[]:finished) for (const [index,card] of cards.entries()) {
@@ -1075,7 +1082,7 @@ async function supportRoleExchangeNeighbors(input: SearchInput, parent: Candidat
       const supportOptions = cardVariants(supportRaw, catalog[supportRaw.name].rare, true, supportRaw.totsu);
       for (const replacementRaw of replacements) {
         const targets = [replacementRaw.totsu,
-          ...inputUpgradeTargets(input, replacementRaw, catalog, input.budget)];
+          ...upgradeTargets(replacementRaw, catalog[replacementRaw.name].rare, input.budget, input.itemsPerLimitBreak)];
         for (const target of targets) for (const replacement of cardVariants(
           replacementRaw, catalog[replacementRaw.name].rare, false, target, promoted.additionalLevels)) for (const support of supportOptions) {
           if (++work % 64 === 0) { await yieldToHost(); if (stop()) return []; }
@@ -1115,7 +1122,7 @@ async function supportRoleExchangeNeighbors(input: SearchInput, parent: Candidat
           }
           for (const repairedCards of repaired) {
             const cost = upgradeCost(input, repairedCards);
-            const id = JSON.stringify([repairedCards.map(card => [card.name, card.totsu, card.selectedMagic, card.support]),
+            const id = JSON.stringify([repairedCards.map(card => [card.name, card.level, card.totsu, card.selectedMagic, card.support]),
               parent.challengeIds, parent.policy]);
             if (seen.has(id) || unique.has(id)) continue;
             unique.add(id);
@@ -1156,7 +1163,7 @@ export async function generateNeighbors(input: SearchInput, parent: Candidate, c
     for (const raw of source) {
       if (++count % 64 === 0) { await yieldToHost(); if (stop()) return []; }
       if (!slot.support && parent.cards.some((c, i) => i !== index && !c.support && c.name === raw.name)) continue;
-      const targets = slot.support ? [raw.totsu] : [raw.totsu, ...inputUpgradeTargets(input, raw, catalog, input.budget)];
+      const targets = slot.support ? [raw.totsu] : [raw.totsu, ...upgradeTargets(raw, catalog[raw.name].rare, input.budget, input.itemsPerLimitBreak)];
       for (const target of targets) for (const option of cardVariants(raw, catalog[raw.name].rare, slot.support, target, slot.additionalLevels)) {
         const replacement = parent.cards.map((c, i) => i === index ? option : c);
         const cards = [...replacement.filter(c=>!c.support).sort((a,b)=>a.name.localeCompare(b.name)), ...replacement.filter(c=>c.support)];
@@ -1186,7 +1193,7 @@ export async function generateNeighbors(input: SearchInput, parent: Candidate, c
                 ...validChanged.filter(card => card.support)];
               const balancedCost = upgradeCost(input, canonical);
               if (balancedCost > input.budget) continue;
-              const id = JSON.stringify([canonical.map(card => [card.name, card.totsu, card.selectedMagic, card.support]),
+              const id = JSON.stringify([canonical.map(card => [card.name, card.level, card.totsu, card.selectedMagic, card.support]),
                 parent.challengeIds, parent.policy]);
               if (seen.has(id) || unique.has(id)) continue;
               unique.add(id);
@@ -1282,7 +1289,7 @@ export async function generateNeighbors(input: SearchInput, parent: Candidate, c
       });
       for(const card of source) {
         if(++count%64===0){await yieldToHost();if(stop())return [];}
-        const targets=support?[card.totsu]:[card.totsu,...inputUpgradeTargets(input, card, catalog, input.budget)];
+        const targets=support?[card.totsu]:[card.totsu,...upgradeTargets(card,catalog[card.name].rare,input.budget,input.itemsPerLimitBreak)];
         for(const totsu of targets) for(const option of cardVariants(card,catalog[card.name].rare,support,totsu,parent.cards[j].additionalLevels)) {
           const replacement=parent.cards.map((c,index)=>index===i?p.option:index===j?option:c);
           const own=replacement.filter(c=>!c.support).sort((a,b)=>a.name.localeCompare(b.name));

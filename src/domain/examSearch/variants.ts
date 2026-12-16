@@ -1,7 +1,8 @@
 import type { RosterCard, SearchInput, SearchCard, Candidate, PolicyKind } from '@/domain/examSearch/types';
+import { basicFinishTurn, basicFinishTurns, type BasicFinishPolicy } from '@/domain/examSearch/types';
 import { isM3Unlocked } from '@/utils/totsu';
 import { getInputMaxLevel, getFriendshipLevelBonus, getMaxLevelAtLimitBreak } from '@/constants/levels';
-import { usesRegisteredDormTraining, withinLevelBudget } from '@/domain/examSearch/levelAllocation';
+import { withinLevelBudget } from '@/domain/examSearch/levelAllocation';
 
 export function examUsesSupport(preset: SearchInput['preset']): boolean {
   return preset.title.includes('統一') || (preset.specialChallenges?.length??0)>0;
@@ -45,17 +46,8 @@ export function candidateIncludesRequired(input: SearchInput, candidate: Pick<Ca
 }
 
 export function candidateSatisfiesConstraints(input: SearchInput, candidate: Pick<Candidate, 'cards'>,
-  catalog?: Record<string, { chara?: string; rare?: string; costume?: string }>): boolean {
-  return withinLevelBudget(input, candidate.cards, catalog) && candidateIncludesRequired(input, candidate, catalog)
-    && (!input.excludeDormFromUpgrades || candidate.cards.every(card => {
-      const costume = catalog?.[card.name]?.costume;
-      if (card.support || costume !== '寮服') return true;
-      const original = input.roster.find(entry => entry.name === card.name);
-      if (usesRegisteredDormTraining(input, costume)) {
-        return original?.level === card.level && original.totsu === card.totsu;
-      }
-      return card.totsu <= (original?.totsu ?? card.originalTotsu);
-    }));
+  catalog?: Record<string, { chara?: string; rare?: string }>): boolean {
+  return withinLevelBudget(input, candidate.cards, catalog) && candidateIncludesRequired(input, candidate, catalog);
 }
 
 export function challengeVariants(input: Pick<SearchInput, 'preset' | 'challengeLocks' | 'maxRemoved'>): string[][] {
@@ -96,13 +88,6 @@ export function upgradeTargets(card: RosterCard, rare: string, budget: number, i
   return [1, 2, 3, 4].filter(t => t > card.totsu && (t - card.totsu) * itemCost <= budget);
 }
 
-/** Apply upgrade restrictions centrally, without excluding the card itself. */
-export function inputUpgradeTargets(input: SearchInput, card: RosterCard,
-  catalog: Record<string, { rare: string; costume?: string }>, budget = input.budget): number[] {
-  if (input.excludeDormFromUpgrades && catalog[card.name]?.costume === '寮服') return [];
-  return upgradeTargets(card, catalog[card.name].rare, budget, input.itemsPerLimitBreak);
-}
-
 export function searchCardVariants(card: RosterCard, rare: string, support = false, targetTotsu = card.totsu, allocatedLevels = 0): SearchCard[] {
   return cardVariants(card,rare,support,targetTotsu,allocatedLevels);
 }
@@ -110,7 +95,7 @@ export function searchCardVariants(card: RosterCard, rare: string, support = fal
 // At most 3^5 loadouts. Include single substitutions too: the separate
 // composition refinement may not have visited this parent within the time limit.
 // Training, cost and names are fixed.
-export function jointSpellCandidates(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string;costume?:string}>): Candidate[] {
+export function jointSpellCandidates(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string}>): Candidate[] {
   let teams: SearchCard[][] = [[]];
   for (const card of parent.cards) {
     const original=(card.support?input.supports:input.roster).find(c=>c.name===card.name);
@@ -125,16 +110,50 @@ export function jointSpellCandidates(input: SearchInput, parent: Candidate, cata
     .map(candidate=>({candidate,order:hash(candidate.id)})).sort((a,b)=>a.order-b.order).map(row=>row.candidate);
 }
 
+export function withPolicy(parent: Candidate, policy: PolicyKind): Candidate {
+  return { ...parent, policy, preferredPlan: undefined, preferredPlanMode: undefined,
+    id: JSON.stringify([parent.cards.map(c => [c.name,c.level,c.totsu,c.selectedMagic,c.support]),parent.challengeIds,policy]) };
+}
+
+export function finishTurnCandidates(input: SearchInput, parent: Candidate): Candidate[] {
+  if (input.preset.kind !== 'BASIC') return [parent];
+  return (Object.keys(basicFinishTurns) as BasicFinishPolicy[]).map(policy => withPolicy(parent, policy));
+}
+
+export function withPlan(parent: Candidate, plan: NonNullable<Candidate['preferredPlan']>, mode: NonNullable<Candidate['preferredPlanMode']>): Candidate {
+  return { ...parent, preferredPlan: plan, preferredPlanMode: mode,
+    id: JSON.stringify([parent.cards.map(c => [c.name,c.level,c.totsu,c.selectedMagic,c.support]),parent.challengeIds,parent.policy,plan,mode]) };
+}
+
+// Plan spell IDs address deck slots. Keep the same ordered, trained team and challenges.
+export function canSharePlan(source: Candidate, target: Candidate, plan: NonNullable<Candidate['preferredPlan']>): boolean {
+  if (source.cards.length !== target.cards.length || source.challengeIds.length !== target.challengeIds.length
+    || source.challengeIds.some((id,i) => id !== target.challengeIds[i])) return false;
+  if (!source.cards.every((card,i) => {
+    const other = target.cards[i];
+    return card.name === other.name && card.level === other.level && card.totsu === other.totsu && card.support === other.support
+      && card.magicLevels.every((level,j) => level === other.magicLevels[j]) && card.buddyLevels.every((level,j) => level === other.buddyLevels[j]);
+  })) return false;
+  return plan.every(pair => pair.every(id => {
+    const match = /^(\d+)-M([123])$/.exec(id);
+    return !!match && target.cards[Number(match[1])]?.selectedMagic.some(m => m === Number(match[2]));
+  }));
+}
+
+// A refined parent may seed a new team on continuation. Screen that team
+// with the ordinary BASIC policy until it earns its own finish-turn trials.
+export function discoveryParent(candidate: Candidate): Candidate {
+  return basicFinishTurn(candidate.policy) === undefined ? candidate : withPolicy(candidate, 'effects-tail');
+}
+
 export function alternatePolicyCandidates(input: SearchInput, parent: Candidate): Candidate[] {
   const policies: PolicyKind[]=['effects','effects-reserve','balanced','reserve',
     ...(input.preset.kind==='DEFENCE'?['effects-score' as const]:input.preset.kind==='ATTACK'
       ?['effects-public' as const,'effects-tail' as const,'effects-score' as const,'effects-duo' as const]:['effects-tail' as const,'effects-score' as const])];
-  return policies.filter(policy=>policy!==parent.policy).map(policy=>({...parent,policy,
-    preferredPlan:undefined,preferredPlanMode:undefined,
-    id:JSON.stringify([parent.cards.map(c=>[c.name,c.level,c.totsu,c.selectedMagic,c.support]),parent.challengeIds,policy])}));
+  return policies.filter(policy=>policy!==parent.policy).map(policy=>withPolicy(parent,policy));
 }
 
-export function lowerCostCandidates(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string;costume?:string}>): Candidate[] {
+export function lowerCostCandidates(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string}>): Candidate[] {
   return [...allocationCards(input,parent,catalog,true)].filter(cards=>upgradeCost(input,cards)<parent.cost).map(cards=>{
     const legalPlan=parent.preferredPlan?.every(pair=>pair.every(id=>{
       const match=/^(\d+)-M([123])$/.exec(id);
@@ -155,7 +174,7 @@ export function upgradeCost(input: Pick<SearchInput,'itemsPerLimitBreak'>, cards
   return cards.reduce((sum,c)=>sum+(c.support?0:Math.max(0,c.totsu-c.originalTotsu)*input.itemsPerLimitBreak),0);
 }
 
-export function trainedUpgradeCandidates(input:SearchInput,parent:Candidate,catalog:Record<string,{rare:string;costume?:string}>):Candidate[] {
+export function trainedUpgradeCandidates(input:SearchInput,parent:Candidate,catalog:Record<string,{rare:string}>):Candidate[] {
   return [...allocationCards(input,parent,catalog)]
     // Keep learned-plan redistribution at the same total cost (for example
     // 2+1 -> 3+0); omit only the unchanged parent and preserve its spells.
@@ -175,13 +194,13 @@ export function trainedUpgradeCandidates(input:SearchInput,parent:Candidate,cata
 // Enumerate allocations only within this team, pruning by total item cost.
 // Unchanged training retains its spells; changed training tries every legal pair.
 // A generator lets callers yield between estimates and honour cancellation.
-export function* allocationCards(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string;costume?:string}>, reduceOnly=false,
+export function* allocationCards(input: SearchInput, parent: Candidate, catalog: Record<string,{rare:string}>, reduceOnly=false,
   index=0, cards: SearchCard[]=[], cost=0): Generator<SearchCard[]> {
   if(index===parent.cards.length){if(withinLevelBudget(input,cards,catalog))yield cards;return;}
   const slot=parent.cards[index];
   const original=(slot.support?input.supports:input.roster).find(c=>c.name===slot.name);
   if(!original)return;
-  const targets=slot.support?[slot.totsu]:[original.totsu,...inputUpgradeTargets(input,original,catalog,input.budget-cost)]
+  const targets=slot.support?[slot.totsu]:[original.totsu,...upgradeTargets(original,catalog[slot.name].rare,input.budget-cost,input.itemsPerLimitBreak)]
     .filter(t=>!reduceOnly||t<=slot.totsu);
   for(const target of targets) {
     const nextCost=cost+(slot.support?0:(target-original.totsu)*input.itemsPerLimitBreak);
@@ -211,8 +230,9 @@ export function validateInput(input: SearchInput, catalog: Record<string, { rare
     || Math.floor(input.budget / input.itemsPerLimitBreak) > 4) return 'budget';
   const additionalLevelCap = input.additionalLevelCap ?? 0;
   if (!Number.isInteger(additionalLevelCap) || additionalLevelCap < 0 || additionalLevelCap > 100) return 'additional-level-cap';
-  if (!Number.isInteger(input.attempts) || input.attempts < 1 || input.attempts > 100000) return 'attempts';
-  if (!Number.isFinite(input.desiredProbability) || input.desiredProbability <= 0 || input.desiredProbability >= 1) return 'probability';
+  if (!Number.isFinite(input.target) || input.target < 0 || !Number.isInteger(input.attempts) || input.attempts < 1 || input.attempts > 100000
+    || !Number.isFinite(input.tolerance) || input.tolerance < 0 || (input.target === 0 ? input.tolerance !== 0 : input.tolerance >= input.target)
+    || !Number.isFinite(input.desiredProbability) || input.desiredProbability <= 0 || input.desiredProbability >= 1) return 'target';
   if (!Number.isFinite(input.preset.enemyHp) || input.preset.enemyHp <= 0 || !Number.isFinite(input.preset.difficulty) || input.preset.difficulty! <= 0) return 'exam';
   if (invalidSearchCards(input, catalog).length) return 'card';
   if (input.requiredCards !== undefined) {

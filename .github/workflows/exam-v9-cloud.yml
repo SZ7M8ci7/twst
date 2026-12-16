@@ -1,0 +1,41 @@
+name: V9 additional training
+run-name: V9 experiment · ${{ github.event.head_commit.message || github.ref_name }}
+on:
+  push:
+    branches: [codex/exam-v9-cloud-20261216]
+    paths: ['scripts/analysis/exam-rl/cloud/run.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  LAB: scripts/analysis/exam-rl/cloud
+  OUT: artifacts/v9-cloud
+  NODE_NO_WARNINGS: '1'
+  CI: 'true'
+  TZ: UTC
+jobs:
+  preflight:
+    if: github.repository == 'SZ7M8ci7/twst' && github.ref == 'refs/heads/codex/exam-v9-cloud-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/*/
+            /build/
+            /scripts/analysis/exam-rl/
+            /src/
+            !/src/assets/img/
+            !/src/assets/guides/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.18.0'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: node "$LAB/build.mjs"
+      - run: node "$LAB/smoke.mjs"
