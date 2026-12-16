@@ -1,11 +1,12 @@
 {
-  "stage": "collect",
-  "id": "v9-cloud-02",
+  "stage": "fit",
+  "id": "v9-cloud-03",
   "training": {
     "offset": 2200,
     "perGroup": 504,
     "steps": 64,
     "pairs": 4,
     "batch": 8
-  }
+  },
+  "collectionRun": 49690107233
 }
