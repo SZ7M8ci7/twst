@@ -2094,6 +2094,72 @@ export const examPresetDefinitions: ExamPresetDefinition[] = [
       },
     ],
   },
+  {
+    id: '2026/03-2水BS',
+    title: '2026/03-2水BS',
+    kind: 'BASIC',
+    enemyElement: '水',
+    enemyHp: 110000,
+    enemies: [
+      {
+        name: 'ラギー',
+        actions: [
+          { name: '強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true },
+          { name: 'ダメUP強単発', element: '水', power: '単発(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true, effectKind: 'damageUp', effectTarget: '自', effectValue: 5, duration: 3 },
+          { name: 'ATKUP強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true, effectKind: 'atkUp', effectTarget: '自', effectValue: 32, duration: 1 },
+        ],
+      },
+      {
+        name: 'エース',
+        actions: [
+          { name: '強単発', element: '水', power: '単発(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true },
+          { name: '強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true },
+          { name: 'ATKDOWN強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true, effectKind: 'atkDown', effectTarget: '相手', effectValue: 32, duration: 1 },
+        ],
+      },
+      {
+        name: 'ジャミル',
+        actions: [
+          { name: '強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true },
+          { name: 'ダメUP強単発', element: '水', power: '単発(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true, effectKind: 'damageUp', effectTarget: '自', effectValue: 5, duration: 3 },
+          { name: 'ATKUP強2連', element: '水', power: '2連撃(強)', estimatedDamage: 0, keepInDeckWhenDamageZero: true, effectKind: 'atkUp', effectTarget: '自', effectValue: 32, duration: 1 },
+        ],
+      },
+    ],
+  },
+  {
+    id: '2026/03-2火DF',
+    title: '2026/03-2火DF',
+    kind: 'DEFENCE',
+    enemyElement: '火',
+    enemyHp: 97000,
+    enemies: [
+      {
+        name: 'ヴィル',
+        actions: [
+          { name: 'ダメUP強単発', element: '火', power: '単発(強)', estimatedDamage: 4800, effectKind: 'damageUp', effectTarget: '自', effectValue: 5, duration: 3 },
+          { name: '強2連', element: '火', power: '2連撃(強)', estimatedDamage: 8250 },
+          { name: 'ATKUP強2連', element: '火', power: '2連撃(強)', estimatedDamage: 10900, effectKind: 'atkUp', effectTarget: '自', effectValue: 32, duration: 1 },
+        ],
+      },
+      {
+        name: 'トレイ',
+        actions: [
+          { name: 'ダメUP強単発', element: '火', power: '単発(強)', estimatedDamage: 6750, effectKind: 'damageUp', effectTarget: '自', effectValue: 5, duration: 3 },
+          { name: '強2連', element: '火', power: '2連撃(強)', estimatedDamage: 11600 },
+          { name: 'ATKUP強2連', element: '火', power: '2連撃(強)', estimatedDamage: 15300, effectKind: 'atkUp', effectTarget: '自', effectValue: 32, duration: 1 },
+        ],
+      },
+      {
+        name: 'ルーク',
+        actions: [
+          { name: 'ダメUP強単発', element: '火', power: '単発(強)', estimatedDamage: 10150, effectKind: 'damageUp', effectTarget: '自', effectValue: 5, duration: 1 },
+          { name: '味方選択ATKUP強単発', element: '火', power: '単発(強)', estimatedDamage: 12700, effectKind: 'atkUp', effectTarget: '味方選択', effectValue: 32, duration: 1 },
+          { name: '強2連', element: '火', power: '2連撃(強)', estimatedDamage: 17400 },
+        ],
+      },
+    ],
+  },
   // Source: https://x.com/cytokine72/status/2027906412400333051
   {
     id: '2026/03-1全DF',
