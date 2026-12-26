@@ -9,7 +9,8 @@
     function gtag(){dataLayer.push(arguments);}
     gtag('js', new Date());
 
-    gtag('config', 'G-4RSRD920TZ');
+    // Simulator links keep the transferred deck in the fragment.
+    gtag('config', 'G-4RSRD920TZ', { page_location: window.location.href.split('#')[0] });
     </script>
     <meta charset="UTF-8" />
     <link rel="icon" href="/akita.png" />

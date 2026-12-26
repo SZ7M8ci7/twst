@@ -37,7 +37,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useSimulatorStore } from '@/store/simulatorStore';
-import { saveExamSimulatorDeckImportState, saveSimulatorWindowState } from '@/storage/simulatorStorage';
+import { createSimulatorTransfer, INLINE_SIMULATOR_TRANSFER, saveSimulatorWindowState } from '@/storage/simulatorStorage';
 import SavedDeckModal from '@/components/SavedDeckModal.vue';
 import { localizeOptionItems } from '@/utils/localizedDisplay';
 
@@ -122,18 +122,20 @@ const createDeckSnapshot = () => simulatorStore.deckCharacters.map(char => ({
 
 // カードの育成状態と使用マジックを引き継ぐ。
 // 手動編集された能力値・バフ・バディ効果は渡さない。
-const createExamDeckImportSnapshot = () => simulatorStore.deckCharacters.map(char => ({
-  id: char.id,
-  name: char.name,
-  level: char.level,
-  totsu: char.totsu,
-  isM1Selected: char.isM1Selected,
-  isM2Selected: char.isM2Selected,
-  isM3Selected: char.isM3Selected,
-  magic1Lv: char.magic1Lv,
-  magic2Lv: char.magic2Lv,
-  magic3Lv: char.magic3Lv,
-}));
+const createExamDeckImportSnapshot = () => simulatorStore.deckCharacters.map(char => {
+  if (!char.name) return {};
+  return {
+    name: char.name,
+    level: Number(char.level),
+    totsu: Number(char.totsu),
+    isM1Selected: !!char.isM1Selected,
+    isM2Selected: !!char.isM2Selected,
+    isM3Selected: !!char.isM3Selected,
+    magic1Lv: Number(char.magic1Lv),
+    magic2Lv: Number(char.magic2Lv),
+    magic3Lv: Number(char.magic3Lv),
+  };
+});
 
 const saveState = () => {
   const charactersToSave = createDeckSnapshot();
@@ -147,39 +149,24 @@ const saveState = () => {
 
 const openInNewTab = () => {
   saveState();
-  
-  const restoreStateParam = 'restoreState=true';
-  let newUrl = window.location.href;
-  
-  if (!newUrl.includes(restoreStateParam)) {
-    newUrl += newUrl.includes('?') ? '&' : '?';
-    newUrl += restoreStateParam;
-  }
-  
-  window.open(newUrl, '_blank');
-};
-
-const createTransferId = () => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  // Restore the current edits, without reusing an earlier import query or fragment.
+  const url = router.resolve({ name: 'sim', query: { restoreState: 'true' } }).href;
+  window.open(url, '_blank', 'noopener,noreferrer');
 };
 
 const openInExamSimulator = () => {
-  const transferId = createTransferId();
-  saveExamSimulatorDeckImportState({
-    id: transferId,
+  const hash = createSimulatorTransfer({
+    mode: 'exam',
     deckCharacters: createExamDeckImportSnapshot(),
     selectedAttribute: selectedOption.value,
-    createdAt: new Date().toISOString()
   });
 
   const url = router.resolve({
     name: 'examSimulator',
-    query: { importDeck: transferId },
+    query: { importDeck: INLINE_SIMULATOR_TRANSFER },
+    hash,
   }).href;
-  window.open(url, '_blank');
+  window.open(url, '_blank', 'noopener,noreferrer');
 };
 
 const openSavedDeckModal = () => {

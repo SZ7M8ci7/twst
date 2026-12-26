@@ -537,8 +537,8 @@
         </section>
       </div>
 
-      <v-alert v-if="transferMessage" class="transfer-message" :type="transferMessageType" variant="tonal" density="compact" closable @click:close="transferMessage = ''">
-        {{ transferMessage }}
+      <v-alert v-if="deckMessage" class="transfer-message" type="error" variant="tonal" density="compact" closable @click:close="deckMessage = ''">
+        {{ deckMessage }}
       </v-alert>
       <v-alert v-if="visibleValidationMessage" class="validation-bar" type="warning" variant="tonal" density="compact">
         {{ visibleValidationMessage }}
@@ -780,7 +780,7 @@ import { chooseObservedPair, chooseFlexiblePlanPair, remainingContinuousHealing,
 import type { SearchInput, Candidate, PolicyKind, PlanSearchBudget } from '@/domain/examSearch/types';
 import { loadSearchTransfer, INLINE_SEARCH_TRANSFER, loadExamSearch, initializeExamSearchStorage } from '@/storage/examSearchStorage';
 import { snapshotExamConditions, type SharedExamConditions } from '@/utils/sharedExamConditions';
-import { loadExamSimulatorDeckImportState, saveDeckSimulatorImportState } from '@/storage/simulatorStorage';
+import { createSimulatorTransfer, INLINE_SIMULATOR_TRANSFER, loadSimulatorTransfer } from '@/storage/simulatorStorage';
 import {
   loadSavedExamSimulatorSettings,
   saveSavedExamSimulatorSettings,
@@ -1647,8 +1647,7 @@ const logDialogOpen = ref(false);
 const settingsSaveDialogOpen = ref(false);
 const settingsSetName = ref('');
 const settingsSaveError = ref('');
-const transferMessage = ref('');
-const transferMessageType = ref<'success' | 'error' | 'warning'>('error');
+const deckMessage = ref('');
 const savedExamSettings = ref<SavedExamSimulatorSettings[]>([]);
 const enemyConditionsTouched = ref(false);
 const runAttemptWarning = ref('');
@@ -2022,7 +2021,6 @@ function restoreInitialExamDeck() {
 
 onMounted(async () => {
   await initializeExamSearchStorage();
-  savedExamSettings.value = loadSavedExamSimulatorSettings();
   if (activeFlow.value === 'search' && !router.currentRoute.value.query.resourceSearch) {
     const savedSearch = loadExamSearch();
     if (savedSearch?.preset?.enemies?.length) {
@@ -2168,13 +2166,32 @@ function buildExamSettingsPayload(): ExamSettingsPayload {
 }
 
 function openSaveExamSettingsDialog() {
+  // Loading the saved list must not block a deck received from another tab.
+  deckMessage.value = '';
+  try {
+    savedExamSettings.value = loadSavedExamSimulatorSettings();
+  } catch {
+    deckMessage.value = t('examSimulator.settingsStorageError');
+    return;
+  }
   settingsSetName.value = '';
   settingsSaveError.value = '';
   settingsSaveDialogOpen.value = true;
 }
 
-function saveCurrentExamSettingsSet() {
+function persistExamSettings(settings: SavedExamSimulatorSettings[]) {
   settingsSaveError.value = '';
+  try {
+    saveSavedExamSimulatorSettings(settings);
+    savedExamSettings.value = settings;
+    return true;
+  } catch {
+    settingsSaveError.value = t('examSimulator.settingsStorageError');
+    return false;
+  }
+}
+
+function saveCurrentExamSettingsSet() {
   const name = settingsSetName.value.trim() || defaultExamSettingsName();
   if (savedExamSettings.value.some((setting) => setting.name === name)) {
     settingsSaveError.value = t('common.duplicateDeckName');
@@ -2188,14 +2205,11 @@ function saveCurrentExamSettingsSet() {
     updatedAt: now,
     payload: buildExamSettingsPayload(),
   };
-  savedExamSettings.value = [setting, ...savedExamSettings.value];
-  saveSavedExamSimulatorSettings(savedExamSettings.value);
-  settingsSetName.value = '';
+  if (persistExamSettings([setting, ...savedExamSettings.value])) settingsSetName.value = '';
 }
 
 function deleteSavedExamSettingsSet(id: string) {
-  savedExamSettings.value = savedExamSettings.value.filter((setting) => setting.id !== id);
-  saveSavedExamSimulatorSettings(savedExamSettings.value);
+  persistExamSettings(savedExamSettings.value.filter((setting) => setting.id !== id));
 }
 
 function savedSettingIcon(setting: SavedExamSimulatorSettings, index: number) {
@@ -2305,8 +2319,11 @@ async function restoreDeckFromSimulatorImport() {
   const importId = new URLSearchParams(window.location.search).get('importDeck');
   if (!importId) return;
 
-  const importState = loadExamSimulatorDeckImportState(importId);
-  if (!importState || importState.id !== importId || !Array.isArray(importState.deckCharacters)) return;
+  const importState = loadSimulatorTransfer('exam', importId, window.location.hash);
+  if (!importState) {
+    deckMessage.value = t('examSimulator.transferFailed');
+    return;
+  }
 
   const characterStore = useCharacterStore();
   deck.value = await Promise.all(Array.from({ length: 5 }, (_, index) => (
@@ -2321,11 +2338,6 @@ async function restoreDeckFromSimulatorImport() {
   resetDefaultCombos();
   normalizeTurnCombosForAvailableMagic();
   clearResults();
-}
-
-function createTransferId() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function criticalPowerOption(criticalCount: number, hitCount: number) {
@@ -2356,9 +2368,7 @@ function portableDeckCharacter(slot: DeckSlot, selectedMagicSlots = slot.selecte
   if (!slot.character) return {};
   const selected = new Set(selectedMagicSlots);
   return {
-    id: slot.character.id,
     name: slot.character.name,
-    chara: slot.character.chara,
     level: slot.level,
     totsu: slot.totsu,
     hp: slot.customHp,
@@ -2471,33 +2481,21 @@ function buildResultTransferCharacters(result: SimulationStats) {
 function openDeckSimulator(mode: 'deck' | 'result') {
   const result = bestResult.value;
   if (mode === 'result' && (!result || isRunning.value)) return;
-  transferMessage.value = '';
-  const transferId = createTransferId();
+  deckMessage.value = '';
   try {
-    saveDeckSimulatorImportState({
-      id: transferId,
+    const hash = createSimulatorTransfer({
       mode,
       deckCharacters: mode === 'result' && result
         ? buildResultTransferCharacters(result)
         : buildDeckTabTransferCharacters(),
       selectedAttribute: examTargetAttribute.value,
-      createdAt: new Date().toISOString(),
     });
+    const url = router.resolve({ name: 'sim', query: { importExamDeck: INLINE_SIMULATOR_TRANSFER }, hash }).href;
+    window.open(url, '_blank', 'noopener,noreferrer');
   } catch (error) {
-    transferMessageType.value = 'error';
-    const isQuotaExceeded = error instanceof DOMException && (
-      error.name === 'QuotaExceededError'
-      || error.name === 'NS_ERROR_DOM_QUOTA_REACHED'
-      || error.code === 22
-      || error.code === 1014
-    );
-    transferMessage.value = isQuotaExceeded
-      ? t('examSimulator.transferStorageFull')
-      : t('examSimulator.transferSaveFailed');
-    return;
+    console.warn('Deck simulator transfer failed', error);
+    deckMessage.value = t('examSimulator.transferFailed');
   }
-  const url = router.resolve({ name: 'sim', query: { importExamDeck: transferId } }).href;
-  window.open(url, '_blank');
 }
 
 function openDeckSimulatorFromDeck() {

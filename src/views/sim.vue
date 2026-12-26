@@ -114,7 +114,7 @@ import CalcATK from '@/views/calcATK.vue';
 import BuddyInfo from '@/components/BuddyInfo.vue';
 import CharacterEtc from '@/components/CharacterEtc.vue';
 import { useSimulatorStore } from '@/store/simulatorStore';
-import { loadDeckSimulatorImportState, loadSimulatorWindowState } from '@/storage/simulatorStorage';
+import { loadSimulatorTransfer, loadSimulatorWindowState } from '@/storage/simulatorStorage';
 import { processCharacterSelection } from '@/utils/characterSelection';
 import { applyLegacyTargetAttributeToCharacter } from '@/utils/simulatorAttributes';
 
@@ -217,8 +217,8 @@ async function restoreState() {
 }
 
 async function restoreFromExamSimulator(importId: string) {
-  const importState = loadDeckSimulatorImportState(importId);
-  if (!importState || importState.id !== importId || !Array.isArray(importState.deckCharacters)) {
+  const importState = loadSimulatorTransfer('deck', importId, window.location.hash);
+  if (!importState) {
     importMessageType.value = 'error';
     importMessage.value = t('simulator.examImportFailed');
     return;

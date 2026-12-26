@@ -147,7 +147,8 @@ router.afterEach((to) => {
   // Check if gtag is available (Google Analytics loaded)
   if (typeof window !== 'undefined' && window.gtag) {
     window.gtag('config', 'G-4RSRD920TZ', {
-      page_path: to.fullPath,
+      page_path: to.fullPath.split('#')[0],
+      page_location: window.location.href.split('#')[0],
       page_title: to.name as string || document.title,
     })
   }

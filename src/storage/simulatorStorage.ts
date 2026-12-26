@@ -1,4 +1,6 @@
 import { readVersionedStorage, writeVersionedStorage } from '@/storage/versionedStorage';
+import { isSimulatorTargetAttribute } from '@/utils/simulatorAttributes';
+import LZString from 'lz-string';
 
 const STORAGE_VERSION = 1;
 const SIMULATOR_STATE_KEY = 'twstSimulatorState';
@@ -13,30 +15,17 @@ export interface SimulatorWindowState {
   selectedOpponentAttribute?: string;
 }
 
-export interface ExamSimulatorDeckImportState {
-  id: string;
-  deckCharacters: any[];
-  selectedAttribute?: string;
-  createdAt: string;
-}
-
-export type DeckSimulatorImportMode = 'deck' | 'result';
-
-export interface DeckSimulatorImportState {
-  id: string;
-  mode: DeckSimulatorImportMode;
+interface SimulatorTransfer {
+  mode: 'deck' | 'result' | 'exam';
   deckCharacters: any[];
   selectedAttribute: string;
-  createdAt: string;
 }
 
-interface ExamSimulatorDeckImportStore {
-  imports: Record<string, ExamSimulatorDeckImportState>;
-}
-
-interface DeckSimulatorImportStore {
-  imports: Record<string, DeckSimulatorImportState>;
-}
+type LegacyImport = Partial<SimulatorTransfer> & { id: string };
+const TRANSFER_PREFIX = '#simulator-inline-v1-';
+// Bound decompression of links supplied from outside the app.
+const MAX_TRANSFER_LENGTH = 16 * 1024;
+export const INLINE_SIMULATOR_TRANSFER = 'inline';
 
 export function loadSimulatorWindowState() {
   return readVersionedStorage<SimulatorWindowState>(SIMULATOR_STATE_KEY, STORAGE_VERSION);
@@ -46,60 +35,56 @@ export function saveSimulatorWindowState(state: SimulatorWindowState) {
   writeVersionedStorage(SIMULATOR_STATE_KEY, STORAGE_VERSION, state);
 }
 
-function readExamSimulatorDeckImportStore(): ExamSimulatorDeckImportStore {
-  const stored = readVersionedStorage<ExamSimulatorDeckImportStore | ExamSimulatorDeckImportState>(EXAM_SIMULATOR_IMPORT_KEY, STORAGE_VERSION);
-  if (!stored) return { imports: {} };
-  if ('imports' in stored && stored.imports && typeof stored.imports === 'object') {
-    return stored;
+// Keep each tab's snapshot in its own fragment, even when browser storage is full.
+export function createSimulatorTransfer(state: SimulatorTransfer): string {
+  return TRANSFER_PREFIX + LZString.compressToEncodedURIComponent(JSON.stringify(state));
+}
+
+function validTransferCard(card: any): boolean {
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return false;
+  if (Object.keys(card).length === 0) return true; // Empty slot
+  if (typeof card.name !== 'string' || !card.name || !Number.isFinite(card.level)
+    || !Number.isInteger(card.totsu) || card.totsu < 0 || card.totsu > 4) return false;
+  for (const key of ['hp', 'atk', 'originalMaxHP', 'originalMaxATK', 'buddy1Lv', 'buddy2Lv', 'buddy3Lv']) {
+    if (card[key] !== undefined && !Number.isFinite(card[key])) return false;
   }
-  if ('id' in stored && stored.id) {
-    return { imports: { [stored.id]: stored } };
+  for (const i of [1, 2, 3]) {
+    if (typeof card[`isM${i}Selected`] !== 'boolean' || !Number.isFinite(card[`magic${i}Lv`])) return false;
   }
-  return { imports: {} };
+  return card.buffs === undefined || (Array.isArray(card.buffs) && card.buffs.every((buff: any) =>
+    typeof buff?.magicOption === 'string' && typeof buff.buffOption === 'string'
+    && typeof buff.powerOption === 'string' && Number.isFinite(buff.levelOption)
+    && (buff.rateOverride === undefined || Number.isFinite(buff.rateOverride))));
 }
 
-export function loadExamSimulatorDeckImportState(id?: string) {
-  const store = readExamSimulatorDeckImportStore();
-  if (id) return store.imports[id] ?? null;
-  const imports = Object.values(store.imports);
-  return imports.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
-}
+export function loadSimulatorTransfer(target: 'deck' | 'exam', id: string, hash: string): SimulatorTransfer | null {
+  try {
+    if (id === INLINE_SIMULATOR_TRANSFER) {
+      if (!hash.startsWith(TRANSFER_PREFIX) || hash.length > MAX_TRANSFER_LENGTH) return null;
+      const raw = LZString.decompressFromEncodedURIComponent(hash.slice(TRANSFER_PREFIX.length));
+      if (!raw) return null;
+      const state = JSON.parse(raw) as SimulatorTransfer;
+      if (target === 'exam' ? state?.mode !== 'exam' : state?.mode !== 'deck' && state?.mode !== 'result') return null;
+      if (state.selectedAttribute !== '対全' && !isSimulatorTargetAttribute(state.selectedAttribute)) return null;
+      if (!Array.isArray(state.deckCharacters) || state.deckCharacters.length !== 5
+        || !state.deckCharacters.every(validTransferCard)) return null;
+      return state;
+    }
 
-export function saveExamSimulatorDeckImportState(state: ExamSimulatorDeckImportState) {
-  const store = readExamSimulatorDeckImportStore();
-  const imports = {
-    ...store.imports,
-    [state.id]: state,
-  };
-  const limitedImports = Object.fromEntries(
-    Object.values(imports)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 12)
-      .map((entry) => [entry.id, entry])
-  );
-  writeVersionedStorage(EXAM_SIMULATOR_IMPORT_KEY, STORAGE_VERSION, { imports: limitedImports });
-}
-
-function readDeckSimulatorImportStore(): DeckSimulatorImportStore {
-  const stored = readVersionedStorage<DeckSimulatorImportStore>(DECK_SIMULATOR_IMPORT_KEY, STORAGE_VERSION);
-  if (!stored?.imports || typeof stored.imports !== 'object') return { imports: {} };
-  return stored;
-}
-
-export function loadDeckSimulatorImportState(id: string) {
-  return readDeckSimulatorImportStore().imports[id] ?? null;
-}
-
-export function saveDeckSimulatorImportState(state: DeckSimulatorImportState) {
-  const store = readDeckSimulatorImportStore();
-  const imports = { ...store.imports, [state.id]: state };
-  const limitedImports = Object.fromEntries(
-    Object.values(imports)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 12)
-      .map((entry) => [entry.id, entry])
-  );
-  writeVersionedStorage(DECK_SIMULATOR_IMPORT_KEY, STORAGE_VERSION, { imports: limitedImports });
+    // Old ID links referenced either a single snapshot or a map of recent imports.
+    const key = target === 'exam' ? EXAM_SIMULATOR_IMPORT_KEY : DECK_SIMULATOR_IMPORT_KEY;
+    const stored = readVersionedStorage<LegacyImport | { imports: Record<string, LegacyImport> }>(key, STORAGE_VERSION);
+    if (!stored) return null;
+    const state = 'imports' in stored ? stored.imports[id] : stored;
+    if (state?.id !== id || !Array.isArray(state.deckCharacters)) return null;
+    return {
+      mode: target === 'exam' ? 'exam' : state.mode === 'result' ? 'result' : 'deck',
+      deckCharacters: state.deckCharacters,
+      selectedAttribute: state.selectedAttribute || '対全',
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function loadStoredSavedDecks<T>() {
